@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: flowboard-free
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --chdir src app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.4
+      # Add your FREE keys here in the Render dashboard (never in git):
+      # DHAN_CLIENT_ID, DHAN_ACCESS_TOKEN, ANGEL_API_KEY, ANGEL_CLIENT_CODE,
+      # ANGEL_PIN, ANGEL_TOTP_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, OI_PROVIDER

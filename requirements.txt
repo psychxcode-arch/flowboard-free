@@ -1,0 +1,3 @@
+# Hosting (Render/Linux) dependencies. Local Windows users only need Flask (src/requirements.txt).
+Flask>=3.0
+gunicorn>=21.0

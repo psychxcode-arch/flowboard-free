@@ -1,0 +1,2 @@
+Flask>=3.0
+# Data fetching uses only the Python standard library (urllib) — no paid packages.

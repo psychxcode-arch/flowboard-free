@@ -1,0 +1,16 @@
+{
+  "name": "FlowBoard Free — F&O Intraday Scanner",
+  "short_name": "FlowBoard",
+  "description": "Free F&O scanner: bullish/bearish boards, VWAP gate, order-block zones, backtest, alerts. No login.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07090c",
+  "theme_color": "#07090c",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
