@@ -274,7 +274,19 @@ def chosen_provider():
         return "dhan"
     if cfg.get("ANGEL_API_KEY") and cfg.get("ANGEL_CLIENT_CODE") and cfg.get("ANGEL_PIN") and cfg.get("ANGEL_TOTP_SECRET"):
         return "angel"
-    return "none"
+    if pref == "none":
+        return "none"
+    # No broker keys: best-effort public NSE option chain (often bot-blocked -> gracefully no OI).
+    return "nse"
+
+
+def nse_total_oi(symbol):
+    """Total CE+PE OI from NSE public option-chain endpoint (no login, best-effort)."""
+    import market_data
+    total = market_data.NSE.total_option_oi(symbol)
+    if not total:
+        raise ProviderError("NSE public option chain blocked/empty for this IP (Akamai) — broker key se OI milega.")
+    return total
 
 
 def fetch_oi(symbol):
@@ -284,4 +296,6 @@ def fetch_oi(symbol):
         return dhan_total_oi(symbol), "dhan"
     if p == "angel":
         return angel_total_oi(symbol), "angel"
+    if p == "nse":
+        return nse_total_oi(symbol), "nse"
     raise ProviderError("No OI provider configured — Dhan/Angel free API keys settings me dalo.")

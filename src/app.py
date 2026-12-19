@@ -25,6 +25,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from universe import UNIVERSE
 import config_store
+import market_data
 import oi_providers
 from telegram_alerts import send_telegram, telegram_configured
 
@@ -52,28 +53,9 @@ def fetch_json(url, timeout=20):
 
 
 def yahoo_chart(symbol, rng="1d", interval="5m"):
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.request.quote(symbol)}?range={rng}&interval={interval}"
-    d = fetch_json(url)
-    res = (d.get("chart") or {}).get("result") or []
-    if not res:
-        raise ValueError("no chart result")
-    r = res[0]
-    q = (r.get("indicators", {}).get("quote") or [{}])[0]
-    ts = r.get("timestamp") or []
-    candles = []
-    for i, t in enumerate(ts):
-        c = (q.get("close") or [None] * len(ts))[i]
-        if c is None:
-            continue
-        candles.append({
-            "t": int(t),
-            "o": float((q.get("open") or [c] * len(ts))[i] or c),
-            "h": float((q.get("high") or [c] * len(ts))[i] or c),
-            "l": float((q.get("low") or [c] * len(ts))[i] or c),
-            "c": float(c),
-            "v": float((q.get("volume") or [0] * len(ts))[i] or 0),
-        })
-    return r.get("meta") or {}, candles
+    """Candles via market_data: raw Yahoo chart API -> yfinance fallback,
+    with global rate-limiting, retry/backoff and disk cache (no login needed)."""
+    return market_data.fetch_candles(symbol, rng, interval)
 
 
 def vwap_of(candles):
@@ -112,6 +94,21 @@ def scan_one(item):
         }
     except Exception:
         return None
+
+
+def index_quotes():
+    """NSE official indices first (no login); Yahoo ^NSEI/^INDIAVIX fallback."""
+    try:
+        nse = market_data.NSE.indices()
+    except Exception:
+        nse = None
+    if nse and nse.get("NIFTY 50"):
+        def conv(d):
+            return {"ltp": d["ltp"], "pct": d["pct"], "vwap": None} if d else None
+        return {"nifty": conv(nse.get("NIFTY 50")), "indiaVix": conv(nse.get("INDIA VIX")),
+                "indexSource": "NSE official public API (allIndices, no login)"}
+    return {"nifty": index_quote("^NSEI"), "indiaVix": index_quote("^INDIAVIX"),
+            "indexSource": "Yahoo fallback (NSE public API unavailable right now)"}
 
 
 def index_quote(yahoo_sym):
@@ -163,6 +160,9 @@ def attach_oi(rows, bull, bear):
     cand = {}
     for r in bull + bear:
         cand[r["symbol"]] = r
+    if provider == "nse":
+        # Public NSE option chain is often bot-blocked; probe only a few symbols per scan.
+        cand = dict(list(cand.items())[:12])
 
     def job(sym):
         total, prov = oi_providers.fetch_oi(sym)
@@ -249,7 +249,7 @@ def do_scan():
         "ts": int(time.time()),
         "source": "Yahoo Finance chart API (free, unofficial; may be delayed)",
         "scanned": len(rows),
-        "market": {"nifty": index_quote("^NSEI"), "indiaVix": index_quote("^INDIAVIX")},
+        "market": index_quotes(),
         "breadth": breadth, "sectors": sectors,
         "bullTop20": bull, "bearTop20": bear,
         "oi": oi_info,
@@ -433,7 +433,9 @@ def health():
     return jsonify({"ok": True, "version": 2, "universe": len(UNIVERSE),
                     "cachedAt": _cache["ts"] or None, "source": "Yahoo Finance chart API (free)",
                     "oiProvider": oi_providers.chosen_provider(),
-                    "telegram": st["telegram"]["configured"]})
+                    "telegram": st["telegram"]["configured"],
+                    "dataProviders": {"yahooRaw": True, "yfinance": market_data.yfinance_available(),
+                                      "nsePublic": True, "rateLimit": "global limiter + retry/backoff + disk candle cache"}})
 
 
 @app.get("/api/settings")
@@ -589,6 +591,35 @@ def api_backtest():
                     "rule": "Long: close>EMA20, day>=+0.8%, green candle -> measure next-day close. Short mirrored. Past sample, not a promise.",
                     "long": agg(stats["long"]), "short": agg(stats["short"]),
                     "recentTrades": trades[-10:][::-1]})
+
+
+@app.get("/api/options")
+def api_options():
+    """Options chain via yfinance (no login). Honest result: Yahoo serves no
+    expiries for India .NS equities (tested 2026-12-19: RELIANCE/SWIGGY expiries=()).
+    For India OI use the NSE-public/broker-key OI path in scans instead."""
+    sym = valid_symbol()
+    if not sym:
+        return jsonify({"error": "invalid symbol"}), 400
+    if not market_data.yfinance_available():
+        return jsonify({"symbol": sym, "available": False,
+                        "reason": "yfinance installed nahi hai — pip install yfinance karo (free, no key)."})
+    try:
+        import yfinance as yf
+        tk = yf.Ticker(f"{sym}.NS")
+        expiries = list(tk.options or [])
+        if not expiries:
+            return jsonify({"symbol": sym, "available": False, "expiries": [],
+                            "reason": "Yahoo/yfinance India (.NS) equities ke liye options expiries nahi deta (live-tested). "
+                                      "NSE public option-chain aksar bot-blocked hota hai; reliable OI ke liye free Dhan/Angel key Settings me dalo."})
+        chain = tk.option_chain(expiries[0])
+        def slim(df):
+            cols = [c for c in ("strike", "lastPrice", "openInterest", "impliedVolatility", "inTheMoney") if c in df.columns]
+            return df[cols].to_dict("records") if cols else []
+        return jsonify({"symbol": sym, "available": True, "expiries": expiries[:6], "expiry": expiries[0],
+                        "calls": slim(chain.calls), "puts": slim(chain.puts)})
+    except Exception as e:
+        return jsonify({"symbol": sym, "available": False, "reason": f"yfinance options error: {str(e)[:200]}"})
 
 
 if __name__ == "__main__":

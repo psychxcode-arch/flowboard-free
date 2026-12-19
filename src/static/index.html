@@ -105,7 +105,7 @@
     <div class="bbar"><div class="g" id="bbG" style="width:50%"></div><div class="r" id="bbR" style="width:50%"></div></div>
   </div>
   <div class="stat"><div class="k">Scanned</div><div class="v" id="stScanned">—</div></div>
-  <div class="stat"><div class="k">Data source</div><div class="v" style="font-size:12px;padding-top:4px">Yahoo free feed<br><span style="color:var(--dim);font-weight:400">may be delayed / EOD off-hours</span></div></div>
+  <div class="stat"><div class="k">Data source</div><div class="v" style="font-size:12px;padding-top:4px" id="srcMode">NSE + Yahoo free<br><span style="color:var(--dim);font-weight:400">may be delayed / EOD off-hours</span></div></div>
 </section>
 
 <main>
@@ -239,7 +239,7 @@
 <footer>
   <details>
     <summary>Data sources, limitations &amp; disclaimer</summary>
-    <p><b>Free data used:</b> Yahoo Finance chart API (no key) for intraday/daily candles of NSE stocks; NIFTY/VIX index quotes.
+    <p><b>Free data used (no login/API key):</b> NSE official public API for NIFTY/VIX indices; Yahoo Finance chart API for intraday/daily candles with <b>yfinance</b> as automatic fallback — global rate-limiter, retry/backoff aur disk cache ke saath taaki free endpoints block na karein. Yahoo India options chain nahi deta (tested), isliye live OI ke liye NSE-public best-effort ya free Dhan/Angel key lagti hai.
     Official exchange data (NSE) is bot-limited and used only where accessible. Live options/futures OI needs your own free broker
     API key (Angel One SmartAPI / Dhan) — roadmap in <code>docs/DATA_SOURCES.md</code>. Chart data may be delayed or EOD when the market is closed.</p>
     <p><b>Order-block model (open rule):</b> opposite-colour origin candle followed within 3 candles by displacement breaking the prior swing
@@ -294,6 +294,7 @@ function renderScan(){
   const d = scanData;
   $("#scanTime").textContent = "scan: " + new Date(d.ts*1000).toLocaleTimeString("en-IN");
   $("#stScanned").textContent = d.scanned;
+  if(d.market && d.market.indexSource) $("#srcMode").innerHTML = d.market.indexSource + "<br><span style=\"color:var(--dim);font-weight:400\">candles: Yahoo/yfinance free · rate-limit + cache on</span>";
   const n = d.market && d.market.nifty, v = d.market && d.market.indiaVix;
   $("#stNifty").innerHTML = n ? `${n.ltp} <span class="${n.pct>=0?"up":"dn"}" style="font-size:13px">${fmtPct(n.pct)}</span>` : "—";
   $("#stVix").innerHTML = v ? `${v.ltp} <span class="${v.pct>=0?"up":"dn"}" style="font-size:13px">${fmtPct(v.pct)}</span>` : "—";

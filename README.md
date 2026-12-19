@@ -16,16 +16,16 @@ python app.py
 # browser: http://127.0.0.1:8765   (phone pe install karne ke liye "Install app" button — PWA)
 ```
 
-Dependencies: Python 3.10+, Flask. Aur koi paid API/package nahi.
+Dependencies: Python 3.10+, Flask (+ free `yfinance` fallback, `pip install -r requirements.txt` se dono). Aur koi paid API/package nahi. Bina login ke data: NSE official public indices + Yahoo candles (rate-limiter/retry/cache ke saath).
 Pehli scan ~12–30 sec leti hai (187 stocks parallel), phir 3 minute cache (`build/scan_cache.json`).
 
-Tests: `python -m unittest discover -s tests -v` (11 tests — build-up classification, score weights, alert triggers, OB detection).
+Tests: `python -m unittest discover -s tests -v` (17 tests — build-up classification, score weights, alert triggers, OB detection, NSE/yfinance parsers, rate-limiter/retry).
 
 ## Free me kya-kya jud gaya hai (v2)
 
 | Feature | Status |
 |---|---|
-| 200+-style F&O scan + Top-20 boards, sector pulse, breadth | ✅ Yahoo free feed |
+| 200+-style F&O scan + Top-20 boards, sector pulse, breadth | ✅ NSE official indices + Yahoo/yfinance free candles (rate-limit + retry + disk cache) |
 | Transparent score (+per-stock breakdown) | ✅ Formula UI + code me |
 | Order-block zones (open rule) | ✅ Candlestick chart pe |
 | Backtest per stock | ✅ 6-month daily sample |
