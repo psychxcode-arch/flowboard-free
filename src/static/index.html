@@ -207,6 +207,10 @@
 
   <!-- Center: chart + selected stock -->
   <div class="col col-center">
+    <div class="panel" id="panelDemo">
+      <h3>Free Demo Account — paper trading (real paisa nahi)</h3>
+      <div id="demoBox"><div class="tag">Demo status load ho raha hai…</div></div>
+    </div>
     <div class="panel" id="panelChart">
       <input id="search" placeholder="Search symbol (e.g. SWIGGY, RELIANCE)…">
       <div id="watchRow" style="margin-top:8px"></div>
@@ -271,6 +275,66 @@
         <button id="btRun">Run</button>
       </div>
       <div id="backtest" style="margin-top:6px"><div class="tag">Loading…</div></div>
+    </div>
+
+    <div class="panel" id="panelStrategy">
+      <h3>Strategy Lab — FlowScript (Pine-style, free)</h3>
+      <div class="tag">Apni strategy likho ya builder se banao → backtest result + stats nikalo. Ye apna safe DSL hai (TradingView Pine nahi, lekin style waisi hi: conditions, strategy.entry/close/exit). Paper/simulator only — real orders kabhi nahi jate.</div>
+
+      <details style="margin-top:8px" open>
+        <summary>No-code builder (condition rows)</summary>
+        <div id="builderRows"></div>
+        <div class="btnrow">
+          <button id="bAddRow" type="button">+ Condition jodo</button>
+          <select id="bSide" title="Entry side">
+            <option value="long">BUY (Long)</option>
+            <option value="short">SELL (Short)</option>
+          </select>
+          <input id="bQty" type="number" value="50" min="1" style="width:76px" title="Quantity">
+          <input id="bSL" type="number" value="1" step="0.1" style="width:76px" title="Stoploss %">
+          <input id="bTP" type="number" value="2" step="0.1" style="width:76px" title="Target %">
+          <button id="bGen" type="button" class="primary">Builder → Script</button>
+        </div>
+      </details>
+
+      <textarea id="scriptBox" rows="9" spellcheck="false" style="width:100%;margin-top:10px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.5" placeholder='strategy("Meri strategy")
+longCondition = close > vwap and rsi < 70
+if longCondition
+    strategy.entry("Long", strategy.long, qty=50, sl=0.01, tp=0.02)'></textarea>
+
+      <div class="btnrow">
+        <span class="tag">Symbol: <b id="stratSym">—</b></span>
+        <select id="stratTf" title="Timeframe">
+          <option value="5m">5m</option>
+          <option value="15m" selected>15m</option>
+          <option value="1d">Daily</option>
+        </select>
+        <input id="stratQty" type="number" value="50" min="1" style="width:80px" title="Default quantity">
+        <button id="stratRun" type="button" class="primary">▶ Backtest chalao</button>
+        <label class="tag" style="align-self:center"><input type="checkbox" id="autoPaper"> Auto paper signal (har scan refresh pe)</label>
+      </div>
+      <div id="autoSignal" class="tag" style="margin-top:6px"></div>
+
+      <div class="btnrow">
+        <input id="stratName" placeholder="Strategy ka naam" style="flex:1;min-width:150px">
+        <button id="stratSave" type="button">Save strategy</button>
+        <span class="tag" id="stratSaveNote">Demo login ho to server pe sync hogi, warna is browser me save hogi.</span>
+      </div>
+      <div id="savedStrats" style="margin-top:6px"><div class="tag">Saved strategies load ho rahi hain…</div></div>
+
+      <div id="stratResult" style="margin-top:8px"><div class="tag">Result yahan aayega — pehle symbol select karo (board ya search), phir Backtest chalao.</div></div>
+      <div id="stratEquity" style="margin-top:6px"></div>
+      <div id="stratTrades" style="margin-top:6px;max-height:240px;overflow-y:auto"></div>
+
+      <details style="margin-top:8px">
+        <summary>FlowScript help (indicators &amp; syntax)</summary>
+        <p>Indicators: <code>close open high low volume vwap ema9 ema20 ema50 rsi atr macd macd_signal macd_hist daypct change</code><br>
+        Functions: <code>cross(a,b)</code> <code>crossunder(a,b)</code> <code>abs()</code> <code>min/max()</code> <code>nz(x, fallback)</code><br>
+        Operators: <code>&gt; &lt; &gt;= &lt;= == != + - * / and or not</code> · Assignments: <code>myVar = close &gt; vwap</code><br>
+        Entry: <code>strategy.entry("Long", strategy.long, qty=50, sl=0.01, tp=0.02)</code> (sl/tp fraction: 0.01 = 1%)<br>
+        Exit: <code>strategy.close("Long")</code> ya <code>strategy.close("Long", when=close &lt; ema20)</code><br>
+        <code>if condition</code> ... indented block · <code>else</code> supported. Signals bar close pe, entry next bar open pe (no lookahead). Ek time pe ek hi position — paper learning ke liye.</p>
+      </details>
     </div>
 
     <div class="panel" id="panelAlerts">
@@ -404,6 +468,9 @@ async function loadScan(force){
     (scanData.all||[]).forEach(x=>priceMap[x.symbol]=x);
     renderScan();
     checkVwapAlerts();
+    if(demoUser) refreshDemoPortfolio();
+    const _ap = document.getElementById("autoPaper");
+    if(_ap && _ap.checked && selected && document.getElementById("scriptBox") && document.getElementById("scriptBox").value.trim()) runStrategy(true);
     if(!selected && scanData.bullTop20 && scanData.bullTop20[0]) loadStock(scanData.bullTop20[0].symbol);
     else if(selected) loadStock(selected);
   }catch(e){
@@ -465,6 +532,7 @@ function checkVwapAlerts(){
 
 async function loadStock(sym){
   selected = sym;
+  const ss = $("#stratSym"); if(ss) ss.textContent = sym;
   document.querySelectorAll(".card").forEach(c=>c.classList.toggle("sel", c.dataset.sym===sym));
   curRow = priceMap[sym] || null;
   $("#stockKv").innerHTML = `<div><div class="k">Symbol</div><div class="v">${sym}</div></div><div class="tag" style="align-self:center">chart load ho raha hai…</div>`;
@@ -666,9 +734,16 @@ function renderJournal(){
       closedAll.slice(0,8).map(x=>`<div class="tag">${x.symbol} ${x.side.toUpperCase()} ${x.qty} @ ₹${x.entry} → ₹${x.exit} · <span class="${x.pnl>=0?"up":"dn"}">₹${x.pnl}</span></div>`).join("");
   }
 }
-function paperTrade(side){
+async function paperTrade(side){
   const r=priceMap[selected]; if(!r){ banner("Pehle scan load hone do / stock select karo."); return; }
   const qty=Math.max(1, parseInt($("#qtyInput").value||"1",10));
+  if(demoUser){
+    const res=await demoFetch("/api/demo/trades",{method:"POST",body:JSON.stringify({symbol:selected,side,qty})});
+    const d=await res.json().catch(()=>({}));
+    if(res.ok){ banner(`Demo ${side.toUpperCase()} ${selected} x${qty} @ ₹${d.trade.entry} — account me save (phone/laptop sync hoga).`); refreshDemoPortfolio(); }
+    else banner("Demo trade fail: "+(d.error||res.status));
+    return;
+  }
   journal.unshift({symbol:selected, side, qty, entry:r.ltp, ts:Date.now()});
   localStorage.setItem("fb_journal",JSON.stringify(journal)); renderJournal();
 }
@@ -756,6 +831,255 @@ async function loadOptionStats(sym){
       ? `PCR <b>${d.pcr}</b> · Max-Pain <b>${d.maxPain}</b> · spot ₹${d.spot??"—"} · via ${d.provider} · CE OI ${d.totalCeOI} / PE OI ${d.totalPeOI}`
       : "PCR/Max-Pain: " + (d.reason || "available nahi");
   }catch(e){ el.textContent = "PCR error: "+e.message; }
+}
+
+// ---- free demo account + Strategy Lab (FlowScript) ----
+let demoUser = null;
+async function demoFetch(path, opts){
+  opts = opts || {};
+  const headers = Object.assign({}, opts.headers || {}, {"X-Requested-With":"fetch"});
+  if(opts.body) headers["Content-Type"] = "application/json";
+  return fetch(path, {...opts, headers, credentials:"same-origin"});
+}
+async function loadDemo(){
+  try{ const d = await (await fetch("/api/demo/me")).json(); demoUser = d.loggedIn ? d.username : null; }
+  catch(e){ demoUser = null; }
+  renderDemoBox();
+  if(demoUser){ refreshDemoPortfolio(); renderSavedStrats(); }
+}
+function renderDemoBox(){
+  const el = $("#demoBox"); if(!el) return;
+  if(!demoUser){
+    el.innerHTML = `<div class="tag" style="margin-bottom:8px">Free demo account = <b>₹1,00,000 virtual balance</b>, real paisa nahi. Account se paper trades + strategies phone/laptop me sync honge.</div>
+      <div class="btnrow" style="margin-top:0">
+        <input id="dUser" placeholder="Username (3-20)" autocomplete="username" style="flex:1;min-width:140px">
+        <input id="dPass" type="password" placeholder="Password (min 6)" autocomplete="current-password" style="flex:1;min-width:140px">
+        <button id="dReg" class="primary">Demo account banao</button>
+        <button id="dLogin">Login</button>
+      </div>
+      <div class="tag">Note: demo password kahin aur reuse mat karo — ye sirf is site ke liye hai. Bina account ke guest mode (is browser ka journal) bhi chalta hai.</div>`;
+    $("#dReg").addEventListener("click", ()=>demoAuth("register"));
+    $("#dLogin").addEventListener("click", ()=>demoAuth("login"));
+  } else {
+    el.innerHTML = `<div><b>Demo: ${demoUser}</b> <span class="tag">· virtual ₹1,00,000 · real orders kabhi nahi jate · phone/laptop sync on</span></div>
+      <div id="demoSummary" class="tag" style="margin-top:4px">portfolio load ho raha hai…</div>
+      <div id="demoPositions" style="margin-top:6px"></div>
+      <div class="btnrow"><button id="dReset">Demo reset</button><button id="dLogout">Logout</button></div>`;
+    $("#dLogout").addEventListener("click", async ()=>{
+      await demoFetch("/api/demo/logout", {method:"POST", body:"{}"});
+      demoUser = null; renderDemoBox(); renderSavedStrats();
+      banner("Logout ho gaya — guest mode (local journal) wapas on hai.");
+    });
+    $("#dReset").addEventListener("click", async ()=>{
+      if(!confirm("Demo portfolio reset karein? Saare paper trades delete ho jayenge.")) return;
+      await demoFetch("/api/demo/reset", {method:"POST", body:"{}"});
+      refreshDemoPortfolio(); banner("Demo portfolio reset — fresh ₹1,00,000.");
+    });
+    refreshDemoPortfolio();
+  }
+}
+async function demoAuth(kind){
+  const u = $("#dUser").value.trim(), p = $("#dPass").value;
+  if(!u || !p){ banner("Username aur password dono bharo."); return; }
+  const r = await demoFetch("/api/demo/"+kind, {method:"POST", body:JSON.stringify({username:u, password:p})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){ banner("Demo "+kind+" fail: "+(d.error||r.status)); return; }
+  demoUser = d.username;
+  banner("Demo account ready: "+demoUser+" (₹1,00,000 virtual). Ab paper trades sync honge.");
+  renderDemoBox(); renderSavedStrats();
+}
+async function refreshDemoPortfolio(){
+  if(!demoUser) return;
+  try{
+    const d = await (await demoFetch("/api/demo/portfolio")).json();
+    if(d.error) return;
+    const sum = $("#demoSummary");
+    if(sum) sum.innerHTML = `Equity <b>₹${Number(d.equity).toLocaleString("en-IN")}</b> · realized ₹${d.realizedPnl} · unrealized ₹${d.unrealizedPnl} · open ${(d.openTrades||[]).length} · closed ${(d.closedTrades||[]).length}`;
+    const pos = $("#demoPositions"); if(!pos) return;
+    pos.innerHTML = (d.openTrades||[]).map(t=>`<div class="bd-row"><span class="n" style="width:auto;flex:1"><b>${t.symbol}</b> ${t.side.toUpperCase()} ${t.qty} @ ₹${t.entry} → ₹${t.currentPrice} · <span class="${t.unrealizedPnl>=0?"up":"dn"}">₹${t.unrealizedPnl} (${t.unrealizedPct}%)</span></span><button data-dclose="${t.id}">Close</button></div>`).join("")
+      || '<div class="tag">Koi open demo position nahi — chart panel ke Paper BUY/SELL dabao.</div>';
+    pos.querySelectorAll("[data-dclose]").forEach(b=>b.addEventListener("click", async ()=>{
+      const r = await demoFetch("/api/demo/close", {method:"POST", body:JSON.stringify({id:b.dataset.dclose})});
+      const dd = await r.json().catch(()=>({}));
+      if(r.ok){ banner(`Demo trade close: ₹${dd.trade.pnlMoney} realized.`); refreshDemoPortfolio(); }
+      else banner("Close fail: "+(dd.error||r.status));
+    }));
+    if(d.closedTrades && d.closedTrades.length){
+      pos.innerHTML += `<div class="tag" style="margin-top:6px">Recent closed: ` +
+        d.closedTrades.slice(0,5).map(t=>`${t.symbol} <span class="${(t.pnlMoney||0)>=0?"up":"dn"}">₹${t.pnlMoney}</span>`).join(" · ") + `</div>`;
+    }
+  }catch(e){}
+}
+
+// Strategy Lab
+const IND_OPTS = [["close","Close"],["open","Open"],["high","High"],["low","Low"],["vwap","VWAP"],["ema9","EMA9"],["ema20","EMA20"],["ema50","EMA50"],["rsi","RSI"],["atr","ATR"],["daypct","Day %"],["volume","Volume"],["macd","MACD"],["macd_signal","MACD Signal"]];
+function indOptions(sel){
+  return IND_OPTS.map(([v,l])=>`<option value="${v}"${v===sel?" selected":""}>${l}</option>`).join("");
+}
+function addBuilderRow(left, op, val){
+  const host = $("#builderRows"); if(!host) return;
+  const row = document.createElement("div");
+  row.className = "bd-row brow";
+  row.innerHTML = `<select class="bLeft" style="width:104px">${indOptions(left||"close")}</select>
+    <select class="bOp" style="width:64px">${[">",">=","<","<=","=="].map(o=>`<option${o===(op||">")?" selected":""}>${o}</option>`).join("")}</select>
+    <select class="bRightMode" style="width:92px"><option value="num">number</option><option value="ind">indicator</option></select>
+    <input class="bVal" type="number" step="0.01" placeholder="value" value="${val||""}" style="flex:1;min-width:70px">
+    <select class="bRight" style="display:none;flex:1">${indOptions("vwap")}</select>
+    <button type="button" class="bDel" title="Condition hatao">✕</button>`;
+  host.appendChild(row);
+  row.querySelector(".bRightMode").addEventListener("change", e=>{
+    const isInd = e.target.value === "ind";
+    row.querySelector(".bVal").style.display = isInd ? "none" : "";
+    row.querySelector(".bRight").style.display = isInd ? "" : "none";
+  });
+  row.querySelector(".bDel").addEventListener("click", ()=>row.remove());
+}
+function generateBuilderScript(){
+  const rows = [...document.querySelectorAll(".brow")];
+  if(!rows.length){ banner("Pehle kam se kam ek condition jodo."); return; }
+  const conds = [];
+  for(const row of rows){
+    const left = row.querySelector(".bLeft").value, op = row.querySelector(".bOp").value;
+    if(row.querySelector(".bRightMode").value === "ind"){
+      conds.push(`${left} ${op} ${row.querySelector(".bRight").value}`);
+    } else {
+      const v = row.querySelector(".bVal").value.trim();
+      if(v === ""){ banner("Builder: ek condition ki value khali hai."); return; }
+      conds.push(`${left} ${op} ${v}`);
+    }
+  }
+  const side = $("#bSide").value, qty = Math.max(1, parseInt($("#bQty").value||"1",10));
+  const sl = (parseFloat($("#bSL").value||"1")/100).toString(), tp = (parseFloat($("#bTP").value||"2")/100).toString();
+  const varName = side === "long" ? "longCondition" : "shortCondition";
+  const script = `strategy("Builder ${side} signal")\n${varName} = ${conds.join(" and ")}\nif ${varName}\n    strategy.entry("Signal", strategy.${side}, qty=${qty}, sl=${sl}, tp=${tp})`;
+  $("#scriptBox").value = script;
+  banner("Script ban gayi — neeche Backtest chalao.");
+}
+async function runStrategy(silent){
+  const box = $("#scriptBox");
+  if(!box || !box.value.trim()){ if(!silent) banner("Pehle script likho ya builder se banao."); return null; }
+  if(!selected){ if(!silent) banner("Pehle koi stock select karo (board/search)."); return null; }
+  const resEl = $("#stratResult");
+  if(!silent && resEl) resEl.innerHTML = '<div class="tag">Backtest chal raha hai…</div>';
+  try{
+    const r = await fetch("/api/strategy/run", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({symbol:selected, script:box.value, interval:$("#stratTf").value,
+                           defaultQty:parseInt($("#stratQty").value||"1",10)})});
+    const d = await r.json();
+    renderStrategyResult(d, silent);
+    return d;
+  }catch(e){
+    if(resEl) resEl.innerHTML = '<div class="tag dn">Run error: '+e.message+'</div>';
+    return null;
+  }
+}
+function renderStrategyResult(d, silent){
+  const resEl = $("#stratResult"), trEl = $("#stratTrades"), eqEl = $("#stratEquity"), autoEl = $("#autoSignal");
+  if(!resEl) return;
+  if(d.error || !d.ok){
+    const errs = (d.errors||[]).map(e=>`line ${e.line}: ${e.error}`).join("<br>") || d.error || "unknown error";
+    resEl.innerHTML = `<div class="tag dn">Strategy error:<br>${errs}</div>`;
+    if(trEl) trEl.innerHTML = ""; if(eqEl) eqEl.innerHTML = "";
+    return;
+  }
+  const m = d.metrics || {}, lo = m.long || {}, sh = m.short || {};
+  const fmt = b => b && b.trades ? `${b.trades} trades · win ${b.winPct}% · expectancy ${b.expectancyPct}% · PF ${b.profitFactor==null?"∞":b.profitFactor} · DD ${b.maxDrawdownPct}%` : "0 trades";
+  resEl.innerHTML = `<div><b>${d.symbol} (${d.interval})</b> · ${d.bars} bars · title: ${d.title||"(no title)"}</div>
+    <div>Long: ${fmt(lo)}</div><div>Short: ${fmt(sh)}</div>
+    <div class="tag">Approx money P&L (qty × move − charges): <b class="${(m.totalMoneyPnlApprox||0)>=0?"up":"dn"}">₹${m.totalMoneyPnlApprox}</b> · closed trades only.</div>`;
+  if(autoEl){
+    autoEl.innerHTML = d.openPosition
+      ? `<span class="up"><b>AUTO PAPER ${d.openPosition.side.toUpperCase()}</b> ${d.symbol} @ ₹${d.openPosition.entry} x${d.openPosition.qty} · abhi ₹${d.openPosition.exit} · <span class="${d.openPosition.pnlPct>=0?"up":"dn"}">${d.openPosition.pnlPct}%</span> (signal ${new Date(d.openPosition.entryT*1000).toLocaleString("en-IN")})</span>`
+      : `<span class="tag">Auto paper: abhi koi open paper position nahi (strategy flat hai).</span>`;
+  }
+  const trades = d.trades || [];
+  if(trEl){
+    trEl.innerHTML = trades.length
+      ? [...trades].reverse().map(t=>`<div class="tag">${new Date(t.entryT*1000).toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})} · <b>${t.side.toUpperCase()}</b> ${t.qty} @ ₹${t.entry} → ₹${t.exit} (${t.reason}) · <span class="${t.pnlPct>=0?"up":"dn"}">${t.pnlPct}% (₹${t.pnlMoney})</span>${t.open?" · <b>OPEN</b>":""}</div>`).join("")
+      : '<div class="tag">Is sample me koi trade signal nahi bana — conditions loosen karo ya dusra timeframe try karo.</div>';
+  }
+  if(eqEl){
+    const curve = d.equityCurve || [];
+    if(curve.length >= 2){
+      const w = 560, h = 90, mn = Math.min(0, ...curve), mx = Math.max(0, ...curve), rg = (mx-mn) || 1;
+      const pts = curve.map((v,i)=>`${(i/(curve.length-1)*w).toFixed(1)},${(h-6-(v-mn)/rg*(h-12)).toFixed(1)}`).join(" ");
+      const zeroY = (h-6-(0-mn)/rg*(h-12)).toFixed(1);
+      const col = curve[curve.length-1] >= 0 ? "#22c55e" : "#ef4444";
+      eqEl.innerHTML = `<div class="tag">Equity curve (cum. % per closed trade):</div><svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:90px;background:#05070a;border:1px solid var(--line);border-radius:8px"><line x1="0" y1="${zeroY}" x2="${w}" y2="${zeroY}" stroke="#2a3648" stroke-dasharray="4 4"/><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2"/></svg>`;
+    } else eqEl.innerHTML = "";
+  }
+}
+async function saveStrategy(){
+  const name = ($("#stratName").value || "").trim() || "Meri Strategy";
+  const script = $("#scriptBox").value;
+  if(!script.trim()){ banner("Save karne se pehle script likho."); return; }
+  if(demoUser){
+    const r = await demoFetch("/api/demo/strategies", {method:"POST", body:JSON.stringify({name, script, symbol:selected||"", interval:$("#stratTf").value})});
+    const d = await r.json().catch(()=>({}));
+    banner(r.ok ? `Strategy save ho gayi (demo account: ${demoUser}) — dusre device pe bhi dikhegi.` : "Save fail: "+(d.error||r.status));
+  } else {
+    const lst = JSON.parse(localStorage.getItem("fb_strategies")||"[]");
+    const rec = {name, script, symbol:selected||"", interval:$("#stratTf").value, updated:Date.now()};
+    const out = [rec, ...lst.filter(s=>s.name.toLowerCase()!==name.toLowerCase())];
+    localStorage.setItem("fb_strategies", JSON.stringify(out));
+    banner("Strategy isi browser me save ho gayi (guest mode). Demo account banao to phone/laptop sync hoga.");
+  }
+  renderSavedStrats();
+}
+async function renderSavedStrats(){
+  const el = $("#savedStrats"); if(!el) return;
+  let lst = [];
+  try{
+    if(demoUser){
+      const d = await (await demoFetch("/api/demo/strategies")).json();
+      lst = d.strategies || [];
+    } else {
+      lst = JSON.parse(localStorage.getItem("fb_strategies")||"[]");
+    }
+  }catch(e){}
+  el.innerHTML = lst.length
+    ? lst.map(s=>`<span class="chip" data-sname="${s.name.replace(/"/g,"&quot;")}" title="${(s.symbol||"")} ${s.interval||""}">▶ ${s.name}</span><button data-sdel="${s.name.replace(/"/g,"&quot;")}" title="Delete" style="min-height:28px;padding:2px 8px;margin-right:6px">✕</button>`).join("")
+    : '<div class="tag">Koi saved strategy nahi hai — script likho, naam do, Save dabao.</div>';
+  el.querySelectorAll("[data-sname]").forEach(c=>c.addEventListener("click", async ()=>{
+    const name = c.dataset.sname;
+    let all = lst;
+    const rec = all.find(s=>s.name===name);
+    if(rec){
+      $("#scriptBox").value = rec.script;
+      $("#stratName").value = rec.name;
+      if(rec.interval) $("#stratTf").value = rec.interval;
+      banner("Strategy load ho gayi: "+name+" — Backtest chalao.");
+    }
+  }));
+  el.querySelectorAll("[data-sdel]").forEach(b=>b.addEventListener("click", async ()=>{
+    const name = b.dataset.sdel;
+    if(demoUser){
+      await demoFetch("/api/demo/strategies/"+encodeURIComponent(name), {method:"DELETE"});
+    } else {
+      const cur = JSON.parse(localStorage.getItem("fb_strategies")||"[]").filter(s=>s.name!==name);
+      localStorage.setItem("fb_strategies", JSON.stringify(cur));
+    }
+    renderSavedStrats();
+  }));
+}
+const DEFAULT_SCRIPT = `strategy("VWAP + RSI example")
+longCondition = close > vwap and rsi < 75
+shortCondition = close < vwap and rsi > 25
+if longCondition
+    strategy.entry("Long", strategy.long, qty=50, sl=0.01, tp=0.02)
+if shortCondition
+    strategy.entry("Short", strategy.short, qty=50, sl=0.01, tp=0.02)
+if close < ema20
+    strategy.close("Long")`;
+function initStrategyLab(){
+  const box = $("#scriptBox");
+  if(box && !box.value.trim()) box.value = DEFAULT_SCRIPT;
+  if($("#bAddRow")) $("#bAddRow").addEventListener("click", ()=>addBuilderRow());
+  if($("#bGen")) $("#bGen").addEventListener("click", generateBuilderScript);
+  if($("#stratRun")) $("#stratRun").addEventListener("click", ()=>runStrategy(false));
+  if($("#stratSave")) $("#stratSave").addEventListener("click", saveStrategy);
+  addBuilderRow("close", ">", "");
+  addBuilderRow("rsi", "<", "70");
 }
 
 // ---- settings (free BYOK keys) + server alerts + PWA ----
@@ -866,6 +1190,8 @@ if($("#dbSave")) $("#dbSave").addEventListener("click", async ()=>{
   $("#dbUrl").value = "";
 });
 
+loadDemo();
+initStrategyLab();
 renderJournal();
 loadSettingsUI();
 loadAlertsUI();

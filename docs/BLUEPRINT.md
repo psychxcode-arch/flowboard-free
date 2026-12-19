@@ -29,6 +29,22 @@ implementation. Everything below is free; no paid API, hosting or scraping depen
 - Render free sleeps when idle → alerts/cold-start lag; DATABASE_URL + env-set VAPID keys make state/features survive redeploys.
 - Exchange data terms apply: personal/educational use; no commercial redistribution guarantee.
 
+## Addendum v4 — demo account + FlowScript (user request 2026-12-19)
+
+- **Free demo account:** register/login with PBKDF2-hashed passwords, HttpOnly cookie sessions
+  (30 days), login lockout (5 fails → 15 min), virtual ₹1,00,000 portfolio persisted via
+  `state_store` (file or `DATABASE_URL` Postgres — same keys sync across devices).
+  Guest mode (localStorage journal/strategies) still works without an account.
+  Endpoints: `/api/demo/register|login|logout|me|portfolio|trades|close|reset|strategies`.
+- **FlowScript strategy lab:** own safe Pine-style DSL parser/evaluator (`strategy_engine.py`) —
+  assignments, `if/else`, `strategy.entry/close/exit`, `cross/crossunder`, indicator series
+  (close/vwap/ema/rsi/atr/macd/daypct...). No-lookahead execution (signal at bar close, fill next
+  open), SL/TP + signal exits, cost/slippage model, open-position mark-to-market for the
+  autonomous paper signal. Visual condition builder generates the same script text.
+  This is deliberately **not** TradingView Pine (proprietary) — syntax/help lives in `docs/STRATEGY.md`.
+- Render note: demo users/sessions live in state_store — on Render's ephemeral FS they reset on
+  redeploy unless `DATABASE_URL` (Supabase/Neon free) is set in the dashboard env vars.
+
 ## Verification (2026-12-19)
 
 - 28 unit tests pass (indicators, FVG/sweep synthetic patterns, SL-first sim, PCR/max-pain,

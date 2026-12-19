@@ -21,6 +21,11 @@ _lock = threading.Lock()
 _db_failed = {"on": False}
 
 
+def _safe_name(key):
+    """File-backend filename must be Windows-safe (keys like 'demo_paper:user' contain ':')."""
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(key))
+
+
 def backend_name():
     url = (get_config().get("DATABASE_URL") or "").strip()
     if not url:
@@ -57,7 +62,7 @@ def get_json(key, default=None):
                 return default
         except Exception:
             _db_failed["on"] = True
-    path = os.path.join(STATE_DIR, key + ".json")
+    path = os.path.join(STATE_DIR, _safe_name(key) + ".json")
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
@@ -80,7 +85,7 @@ def set_json(key, value):
             _db_failed["on"] = True
     with _lock:
         os.makedirs(STATE_DIR, exist_ok=True)
-        path = os.path.join(STATE_DIR, key + ".json")
+        path = os.path.join(STATE_DIR, _safe_name(key) + ".json")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(value, f)

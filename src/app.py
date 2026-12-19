@@ -6,9 +6,12 @@ order-block zones, sector pulse, per-stock backtest, watchlist/paper journal,
 PWA, browser + Telegram alerts, optional live OI (your free Dhan/Angel keys).
 Run:  python app.py   ->  http://127.0.0.1:8765
 """
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -29,6 +32,7 @@ import indicators
 import market_data
 import oi_providers
 import state_store
+import strategy_engine
 from telegram_alerts import send_telegram, telegram_configured
 
 STATIC = os.path.join(BASE, "static")
@@ -858,6 +862,305 @@ def api_push_test():
 @app.get("/landing")
 def landing():
     return send_from_directory(STATIC, "landing.html")
+
+
+# ---- free demo account (virtual paper trading, no real money) ---------------
+DEMO_COOKIE = "fb_demo"
+DEMO_START_BALANCE = 100000.0
+_login_fails = {}
+
+
+def _hash_pw(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200_000)
+    return salt, dk.hex()
+
+
+def _verify_pw(password, salt, expected):
+    try:
+        return hmac.compare_digest(_hash_pw(password, salt)[1], expected)
+    except Exception:
+        return False
+
+
+def _demo_users():
+    return state_store.get_json("demo_users", {}) or {}
+
+
+def _demo_sessions():
+    return state_store.get_json("demo_sessions", {}) or {}
+
+
+def _demo_user():
+    tok = request.cookies.get(DEMO_COOKIE)
+    if not tok:
+        return None
+    sess = _demo_sessions().get(tok)
+    if not sess or sess.get("exp", 0) < time.time():
+        return None
+    return sess.get("user")
+
+
+def _demo_header_ok():
+    return request.headers.get("X-Requested-With") == "fetch"
+
+
+def _demo_paper(user):
+    return state_store.get_json(f"demo_paper:{user}", {"trades": []}) or {"trades": []}
+
+
+def _save_demo_paper(user, data):
+    state_store.set_json(f"demo_paper:{user}", data)
+
+
+def _current_price(sym):
+    try:
+        _, cs = market_data.fetch_candles(f"{sym}.NS", "1d", "5m")
+        return cs[-1]["c"] if cs else None
+    except Exception:
+        try:
+            _, cs = market_data.fetch_candles(f"{sym}.NS", "1d", "1d")
+            return cs[-1]["c"] if cs else None
+        except Exception:
+            return None
+
+
+def _start_demo_session(resp, username):
+    tok = secrets.token_urlsafe(32)
+    sessions = _demo_sessions()
+    sessions[tok] = {"user": username, "exp": int(time.time()) + 30 * 86400}
+    state_store.set_json("demo_sessions", sessions)
+    resp.set_cookie(DEMO_COOKIE, tok, httponly=True, samesite="Lax", max_age=30 * 86400, path="/")
+    return resp
+
+
+@app.post("/api/demo/register")
+def api_demo_register():
+    if not _demo_header_ok():
+        return jsonify({"error": "missing X-Requested-With header"}), 403
+    body = request.get_json(silent=True) or {}
+    username = str(body.get("username") or "").strip().lower()
+    password = str(body.get("password") or "")
+    if not re.fullmatch(r"[a-z0-9_]{3,20}", username):
+        return jsonify({"error": "username 3-20 chars, sirf letters/numbers/underscore"}), 400
+    if len(password) < 6:
+        return jsonify({"error": "password kam se kam 6 chars (demo hai — real password reuse mat karo)"}), 400
+    users = _demo_users()
+    if username in users:
+        return jsonify({"error": "ye username pehle se hai — login karo ya dusra naam try karo"}), 409
+    salt, digest = _hash_pw(password)
+    users[username] = {"salt": salt, "hash": digest, "created": int(time.time())}
+    state_store.set_json("demo_users", users)
+    resp = jsonify({"ok": True, "username": username, "balance": DEMO_START_BALANCE})
+    return _start_demo_session(resp, username)
+
+
+@app.post("/api/demo/login")
+def api_demo_login():
+    if not _demo_header_ok():
+        return jsonify({"error": "missing X-Requested-With header"}), 403
+    body = request.get_json(silent=True) or {}
+    username = str(body.get("username") or "").strip().lower()
+    password = str(body.get("password") or "")
+    fails = _login_fails.get(username, {"n": 0, "until": 0})
+    if time.time() < fails.get("until", 0):
+        return jsonify({"error": "bahut try ho gaye — thodi der baad (15 min) try karo"}), 429
+    user = _demo_users().get(username)
+    if not user or not _verify_pw(password, user["salt"], user["hash"]):
+        fails = {"n": fails.get("n", 0) + 1, "until": time.time() + 900 if fails.get("n", 0) + 1 >= 5 else 0}
+        _login_fails[username] = fails
+        return jsonify({"error": "username/password galat"}), 401
+    _login_fails.pop(username, None)
+    resp = jsonify({"ok": True, "username": username, "balance": DEMO_START_BALANCE})
+    return _start_demo_session(resp, username)
+
+
+@app.post("/api/demo/logout")
+def api_demo_logout():
+    tok = request.cookies.get(DEMO_COOKIE)
+    if tok:
+        sessions = _demo_sessions()
+        sessions.pop(tok, None)
+        state_store.set_json("demo_sessions", sessions)
+    resp = jsonify({"ok": True})
+    resp.delete_cookie(DEMO_COOKIE, path="/")
+    return resp
+
+
+@app.get("/api/demo/me")
+def api_demo_me():
+    user = _demo_user()
+    return jsonify({"loggedIn": bool(user), "username": user,
+                    "balance": DEMO_START_BALANCE if user else None})
+
+
+@app.get("/api/demo/portfolio")
+def api_demo_portfolio():
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    data = _demo_paper(user)
+    trades = data.get("trades", [])
+    prices = {}
+    for t in trades:
+        if t.get("status") == "open" and t["symbol"] not in prices:
+            prices[t["symbol"]] = _current_price(t["symbol"])
+    realized = unrealized = 0.0
+    out = []
+    for t in trades:
+        row = dict(t)
+        if t.get("status") == "open":
+            cur = prices.get(t["symbol"]) or t["entry"]
+            sgn = 1 if t["side"] == "long" else -1
+            row["currentPrice"] = cur
+            row["unrealizedPnl"] = round((cur - t["entry"]) * t["qty"] * sgn, 2)
+            row["unrealizedPct"] = round((cur / t["entry"] - 1) * 100 * sgn, 3) if t["entry"] else 0
+            unrealized += row["unrealizedPnl"]
+        else:
+            realized += float(t.get("pnlMoney") or 0)
+        out.append(row)
+    return jsonify({"username": user, "startBalance": DEMO_START_BALANCE,
+                    "realizedPnl": round(realized, 2), "unrealizedPnl": round(unrealized, 2),
+                    "equity": round(DEMO_START_BALANCE + realized + unrealized, 2),
+                    "openTrades": [t for t in out if t.get("status") == "open"],
+                    "closedTrades": [t for t in out if t.get("status") == "closed"][::-1]})
+
+
+@app.post("/api/demo/trades")
+def api_demo_trade():
+    if not _demo_header_ok():
+        return jsonify({"error": "missing X-Requested-With header"}), 403
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    body = request.get_json(silent=True) or {}
+    sym = str(body.get("symbol") or "").upper().strip()
+    side = str(body.get("side") or "").lower()
+    try:
+        qty = int(body.get("qty") or 0)
+    except Exception:
+        qty = 0
+    if not re.fullmatch(r"[A-Z0-9&.\-]{1,20}", sym or "") or side not in ("long", "short") or not (1 <= qty <= 100000):
+        return jsonify({"error": "symbol/side/qty sahi nahi"}), 400
+    price = _current_price(sym)
+    if not price:
+        return jsonify({"error": f"{sym} ka current price nahi mila (feed down?) — trade nahi liya"}), 502
+    data = _demo_paper(user)
+    trade = {"id": uuid.uuid4().hex[:8], "symbol": sym, "side": side, "qty": qty,
+             "entry": round(float(price), 2), "ts": int(time.time()), "status": "open"}
+    data.setdefault("trades", []).append(trade)
+    _save_demo_paper(user, data)
+    return jsonify({"ok": True, "trade": trade})
+
+
+@app.post("/api/demo/close")
+def api_demo_close():
+    if not _demo_header_ok():
+        return jsonify({"error": "missing X-Requested-With header"}), 403
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    body = request.get_json(silent=True) or {}
+    tid = str(body.get("id") or "")
+    data = _demo_paper(user)
+    for t in data.get("trades", []):
+        if t.get("id") == tid and t.get("status") == "open":
+            price = _current_price(t["symbol"])
+            if not price:
+                return jsonify({"error": "exit price nahi mila — baad me try karo"}), 502
+            sgn = 1 if t["side"] == "long" else -1
+            t["exit"] = round(float(price), 2)
+            t["pnlMoney"] = round((price - t["entry"]) * t["qty"] * sgn, 2)
+            t["pnlPct"] = round((price / t["entry"] - 1) * 100 * sgn, 3) if t["entry"] else 0
+            t["status"] = "closed"
+            t["closedTs"] = int(time.time())
+            _save_demo_paper(user, data)
+            return jsonify({"ok": True, "trade": t})
+    return jsonify({"error": "open trade nahi mila"}), 404
+
+
+@app.post("/api/demo/reset")
+def api_demo_reset():
+    if not _demo_header_ok():
+        return jsonify({"error": "missing X-Requested-With header"}), 403
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    _save_demo_paper(user, {"trades": []})
+    return jsonify({"ok": True})
+
+
+@app.get("/api/demo/strategies")
+def api_demo_strategies_get():
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    return jsonify({"strategies": state_store.get_json(f"demo_strats:{user}", []) or []})
+
+
+@app.post("/api/demo/strategies")
+def api_demo_strategies_post():
+    if not _demo_header_ok():
+        return jsonify({"error": "missing X-Requested-With header"}), 403
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()[:60]
+    script = str(body.get("script") or "")
+    if not name or not script.strip() or len(script) > 20000:
+        return jsonify({"error": "name/script sahi nahi (script max 20000 chars)"}), 400
+    key = f"demo_strats:{user}"
+    lst = state_store.get_json(key, []) or []
+    lst = [s for s in lst if s.get("name", "").lower() != name.lower()]
+    lst.append({"name": name, "script": script, "symbol": str(body.get("symbol") or "").upper(),
+                "interval": str(body.get("interval") or "15m"), "updated": int(time.time())})
+    state_store.set_json(key, lst[-50:])
+    return jsonify({"ok": True, "count": len(lst)})
+
+
+@app.delete("/api/demo/strategies/<path:name>")
+def api_demo_strategies_delete(name):
+    user = _demo_user()
+    if not user:
+        return jsonify({"error": "pehle demo login karo"}), 401
+    key = f"demo_strats:{user}"
+    lst = [s for s in (state_store.get_json(key, []) or []) if s.get("name", "").lower() != name.lower()]
+    state_store.set_json(key, lst)
+    return jsonify({"ok": True, "count": len(lst)})
+
+
+@app.post("/api/strategy/run")
+def api_strategy_run():
+    """Run a FlowScript strategy (no login needed to run; saving needs demo account or guest localStorage)."""
+    body = request.get_json(silent=True) or {}
+    sym = str(body.get("symbol") or "").upper().strip()
+    script = str(body.get("script") or "")
+    interval = str(body.get("interval") or "15m")
+    if not re.fullmatch(r"[A-Z0-9&.\-]{1,20}", sym or ""):
+        return jsonify({"error": "symbol sahi nahi"}), 400
+    if not script.strip():
+        return jsonify({"error": "script khali hai"}), 400
+    if len(script) > 20000:
+        return jsonify({"error": "script bahut badi hai (max 20000 chars)"}), 400
+    tf_map = {"1m": ("1d", "1m"), "5m": ("5d", "5m"), "15m": ("5d", "15m"), "1d": ("6mo", "1d")}
+    rng, iv = tf_map.get(interval, ("5d", "15m"))
+    try:
+        default_qty = int(body.get("defaultQty") or 1)
+    except Exception:
+        default_qty = 1
+    try:
+        cost_pct = float(body.get("costPct") if body.get("costPct") is not None else 0.10)
+    except Exception:
+        cost_pct = 0.10
+    try:
+        _, candles = yahoo_chart(f"{sym}.NS", rng, iv)
+        result = strategy_engine.run_strategy(candles, script, default_qty=max(1, default_qty), cost_pct=cost_pct)
+    except Exception as e:
+        return jsonify({"error": f"data/run error: {str(e)[:250]}"}), 502
+    result.update({"symbol": sym, "interval": iv, "bars": len(candles),
+                   "note": "FlowScript backtest on delayed/free candles. Paper simulator only — real orders kabhi nahi jate. Past results future ki guarantee nahi."})
+    return jsonify(result)
 
 
 @app.get("/api/options")

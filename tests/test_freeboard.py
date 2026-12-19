@@ -218,6 +218,14 @@ class TestIndicatorsV3(unittest.TestCase):
             self.skipTest("DATABASE_URL set — file backend test skipped")
         state_store.set_json("_test_v3", {"a": 1})
         self.assertEqual(state_store.get_json("_test_v3"), {"a": 1})
+        # Windows-safe filenames: keys with ':' (demo_paper:user) must not crash os.replace
+        self.assertNotIn(":", state_store._safe_name("demo_paper:user"))
+        state_store.set_json("demo_paper:testuser", {"trades": []})
+        self.assertEqual(state_store.get_json("demo_paper:testuser"), {"trades": []})
+        try:
+            os.remove(os.path.join(state_store.STATE_DIR, state_store._safe_name("demo_paper:testuser") + ".json"))
+        except Exception:
+            pass
         try:
             os.remove(os.path.join(state_store.STATE_DIR, "_test_v3.json"))
         except Exception:

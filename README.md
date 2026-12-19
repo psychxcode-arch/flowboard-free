@@ -19,7 +19,7 @@ python app.py
 Dependencies: Python 3.10+, Flask (+ free `yfinance` fallback, `pip install -r requirements.txt` se dono). Aur koi paid API/package nahi. Bina login ke data: NSE official public indices + Yahoo candles (rate-limiter/retry/cache ke saath).
 Pehli scan ~12–30 sec leti hai (187 stocks parallel), phir 3 minute cache (`build/scan_cache.json`).
 
-Tests: `python -m unittest discover -s tests -v` (28 tests — indicators/FVG/sweeps, SL-target sim, PCR/max-pain, bhavcopy parsers, state store, masking). Full stack mapping: `docs/BLUEPRINT.md`.
+Tests: `python -m unittest discover -s tests -v` (35 tests — indicators/FVG/sweeps, SL-target sim, PCR/max-pain, bhavcopy parsers, state store, masking, FlowScript engine, demo crypto). Full stack mapping: `docs/BLUEPRINT.md`.
 
 ## Free me kya-kya jud gaya hai (v2)
 
@@ -42,6 +42,8 @@ Tests: `python -m unittest discover -s tests -v` (28 tests — indicators/FVG/sw
 | **Web Push (VAPID)** | ✅ Auto-generated keys, subscribe/test endpoints, UI button |
 | **Persistent DB (optional)** | ✅ `DATABASE_URL` (Supabase/Neon free Postgres) lagane par alerts/snapshots/history DB me; warna file fallback |
 | **Landing page** | ✅ `/landing` static page |
+| **Free demo account** | ✅ Register/login (hashed password, cookie session) — ₹1,00,000 virtual balance, paper trades + strategies phone/laptop sync, reset. Guest local mode bhi chalta hai |
+| **Strategy Lab (FlowScript)** | ✅ Pine-style DSL (`strategy.entry/close/exit`, conditions, cross()) + no-code builder — backtest result, trades, equity curve, auto-paper signal badge. Safe simulator only, real orders kabhi nahi |
 | **Free deploy ready** | ✅ `render.yaml` (Render free), `Dockerfile` (HF Spaces/Oracle), `Procfile` — details `docs/DEPLOY.md` |
 
 ## Free keys kahan se (sab free, optional)
