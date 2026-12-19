@@ -123,7 +123,12 @@
       <input id="search" placeholder="Search symbol (e.g. SWIGGY, RELIANCE)…">
       <div id="watchRow" style="margin-top:8px"></div>
       <div class="kv" id="stockKv"></div>
-      <canvas id="chart" width="900" height="360"></canvas>
+      <div id="ohlcLegend" class="tag" style="min-height:18px;margin:2px 0 4px">Crosshair hover karo OHLC dekhne ke liye · scroll = zoom · drag = pan</div>
+      <div id="lwChart" style="width:100%;height:340px;background:#05070a;border:1px solid var(--line);border-radius:10px;overflow:hidden"></div>
+      <div id="rsiChart" style="width:100%;height:104px;background:#05070a;border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:8px"></div>
+      <div id="tradePlan" style="margin-top:8px"></div>
+      <div id="confluenceLine" class="tag" style="margin-top:4px">Multi-timeframe confluence load ho raha hai…</div>
+      <div id="deliveryLine" class="tag" style="margin-top:2px">Official EOD delivery/OI check ho raha hai…</div>
       <div class="btnrow">
         <button data-int="5m" class="intbtn">5m</button>
         <button data-int="15m" class="intbtn primary">15m</button>
@@ -141,8 +146,21 @@
     </div>
 
     <div class="panel">
+      <h3>Position sizer + risk (ATR plan se auto-bharta hai)</h3>
+      <div class="btnrow">
+        <label class="tag">Capital ₹<br><input id="szCapital" type="number" value="100000" style="width:105px"></label>
+        <label class="tag">Risk %<br><input id="szRiskPct" type="number" value="1" step="0.1" style="width:70px"></label>
+        <label class="tag">Entry ₹<br><input id="szEntry" type="number" step="0.05" style="width:100px"></label>
+        <label class="tag">Stoploss ₹<br><input id="szSL" type="number" step="0.05" style="width:100px"></label>
+        <label class="tag">Lot size<br><input id="szLot" type="number" value="1" min="1" style="width:80px"></label>
+      </div>
+      <div id="szOut" style="margin-top:8px" class="tag">Stock select karo — quantity, lots, risk ₹ aur position value yahan aayegi. Lot size apne broker/exchange circular se verify karke daalo.</div>
+    </div>
+
+    <div class="panel">
       <h3>Why this rank? — score breakdown</h3>
       <div id="breakdown"><div class="tag">Select a stock from either board.</div></div>
+      <div id="optionLine" class="tag" style="margin-top:6px">PCR / Max-Pain: stock select karne pe free keys/NSE se check hoga.</div>
       <details style="margin-top:8px">
         <summary>How is the score calculated? (transparent formula)</summary>
         <p>Score (bull side) = <b>Momentum 40</b> (day % vs prev close, capped at +4%) +
@@ -153,8 +171,18 @@
     </div>
 
     <div class="panel">
-      <h3>Backtest — is this rule any good on this stock?</h3>
-      <div id="backtest"><div class="tag">Loading…</div></div>
+      <h3>Backtest v2 — SL/Target sim with charges</h3>
+      <div class="btnrow">
+        <select id="btMode">
+          <option value="daily">Daily momentum rule</option>
+          <option value="intraday">Intraday VWAP-cross (5m)</option>
+        </select>
+        <label class="tag">SL %<input id="btSL" type="number" value="1" step="0.1" style="width:62px"></label>
+        <label class="tag">RR<input id="btRR" type="number" value="2" step="0.5" style="width:56px"></label>
+        <label class="tag">Cost %<input id="btCost" type="number" value="0.10" step="0.01" style="width:70px"></label>
+        <button id="btRun">Run</button>
+      </div>
+      <div id="backtest" style="margin-top:6px"><div class="tag">Loading…</div></div>
     </div>
 
     <div class="panel">
@@ -174,6 +202,16 @@
         <button id="tgSave">Save Telegram</button>
         <button id="tgTest">Test bhej do</button>
       </div>
+      <div class="btnrow">
+        <button id="pushBtn">🔔 Enable browser push</button>
+        <button id="pushTest">Push test</button>
+        <span class="tag" id="pushStatus">Web-Push (VAPID) — app band ho tab bhi alert aayega.</span>
+      </div>
+      <div class="btnrow">
+        <input id="dbUrl" type="password" placeholder="DATABASE_URL (optional — Supabase/Neon free Postgres)" style="flex:1;min-width:220px">
+        <button id="dbSave">Save DB</button>
+      </div>
+      <div class="tag" id="dbStatus">DB abhi file-mode pe hai. Free Supabase/Neon project URL yahan daalne se alerts/OI-history persistent ho jayegi (redeploy pe reset nahi hogi).</div>
       <div class="tag" id="tgStatus" style="margin-top:4px"></div>
 
       <details style="margin-top:10px">
@@ -250,6 +288,7 @@
   <p>FlowBoard Free — open alternative concept inspired by public feature descriptions of paid boards. Code original; no paid data, logos or copy reused.</p>
 </footer>
 
+<script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 let scanData = null, priceMap = {}, selected = null, curInterval = "15m", curStock = null, curRow = null;
@@ -285,7 +324,7 @@ function cardHTML(row, rank, side){
   return `<button class="card ${selected===row.symbol?"sel":""}" data-sym="${row.symbol}">
     <div class="row"><span><span class="rank">#${rank}</span><span class="sym">${row.symbol}</span><span class="tagchip">${row.tag}</span></span>
     <span class="pct ${pctCls}">${fmtPct(row.pct)}</span></div>
-    <div class="meta">₹${row.ltp} · ${vw} · ${row.sector} · ${row.buildup?("OI "+(row.oiPct!=null?fmtPct(row.oiPct):"—")+" · "+row.buildup):(row.oi==null?"OI key nahi lagi":"OI "+row.oi)}</div>
+    <div class="meta">₹${row.ltp} · ${vw} · ${row.sector} · ${row.buildup?("OI "+(row.oiPct!=null?fmtPct(row.oiPct):"—")+" · "+row.buildup):(row.oi==null?"OI key nahi lagi":"OI "+row.oi)}${row.scoreDelta!=null?` · <span class="${row.scoreDelta>=0?"up":"dn"}">${row.scoreDelta>=0?"▲":"▼"} score ${row.scoreDelta>0?"+":""}${row.scoreDelta}</span>`:""}</div>
     <div class="scorebar"><i class="${isBull?"bullfill":"bearfill"}" style="width:${Math.max(0,Math.min(100,score))}%"></i></div>
     <div class="meta">score ${score} / 100</div></button>`;
 }
@@ -342,6 +381,7 @@ async function loadStock(sym){
   }catch(e){ $("#stockKv").innerHTML = `<div class="tag">Chart error: ${e.message}</div>`; }
   loadBacktest(sym);
   renderBreakdown();
+  loadOptionStats(sym);
   updateWatchBtn();
 }
 
@@ -358,80 +398,82 @@ function renderStock(){
   $("#stockKv").innerHTML = kv.map(([k,v])=>`<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
   $("#zoneNote").textContent = s.note || "";
   drawChart(s);
+  renderTradePlan(s);
+  fillSizer(s);
+  loadConfluenceDelivery(s.symbol);
 }
 
 function drawChart(s){
-  const cv = $("#chart"); if(!cv) return;
-  const dpr = window.devicePixelRatio||1;
-  const W = cv.clientWidth||900, H = 360;
-  cv.width = W*dpr; cv.height = H*dpr;
-  const ctx = cv.getContext("2d"); ctx.setTransform(dpr,0,0,dpr,0,0);
-  ctx.clearRect(0,0,W,H);
-  const candles = s.candles.slice(-120);
+  const host = $("#lwChart"), rhost = $("#rsiChart");
+  if(!host) return;
+  if(!window.LightweightCharts){
+    host.innerHTML = '<div class="tag" style="padding:12px">Chart library (vendor/lightweight-charts) load nahi hui — page refresh karo.</div>';
+    return;
+  }
+  const candles = s.candles.slice(-150);
   if(!candles.length) return;
-  const off = s.candles.length - candles.length;
-  let lo = Math.min(...candles.map(c=>c.l)), hi = Math.max(...candles.map(c=>c.h));
-  (s.zones||[]).forEach(z=>{ lo=Math.min(lo,z.bottom); hi=Math.max(hi,z.top); });
-  const pad = (hi-lo)*0.08 || hi*0.01; lo-=pad; hi+=pad;
-  const padL=8, padR=64, padT=10, padB=22, cw=W-padL-padR, ch=H-padT-padB;
-  const y = v => padT + (hi-v)/(hi-lo)*ch;
-  const step = cw/candles.length, bw = Math.max(2, step*0.62);
-  // grid + price labels
-  ctx.strokeStyle="#16202f"; ctx.fillStyle="#63738a"; ctx.font="11px system-ui";
-  for(let i=0;i<=4;i++){ const v=lo+(hi-lo)*i/4, yy=y(v);
-    ctx.beginPath(); ctx.moveTo(padL,yy); ctx.lineTo(padL+cw,yy); ctx.stroke();
-    ctx.fillText(v.toFixed(0), padL+cw+6, yy+4); }
-  // order-block zones
-  (s.zones||[]).forEach(z=>{
-    const x1 = padL + (z.startIdx-off)*step, x2 = padL+cw;
-    if(x2 < padL || x1 > padL+cw) return;
-    ctx.fillStyle = z.type==="bullish" ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.16)";
-    ctx.fillRect(Math.max(padL,x1), y(z.top), x2-Math.max(padL,x1), y(z.bottom)-y(z.top));
-    ctx.strokeStyle = z.type==="bullish" ? "rgba(34,197,94,0.5)" : "rgba(239,68,68,0.5)";
-    ctx.strokeRect(Math.max(padL,x1), y(z.top), x2-Math.max(padL,x1), y(z.bottom)-y(z.top));
+  host.innerHTML = ""; if(rhost) rhost.innerHTML = "";
+  const baseOpts = (el,h)=>({
+    layout:{background:{type:"solid",color:"#05070a"},textColor:"#8fa1b7"},
+    grid:{vertLines:{color:"#131b28"},horzLines:{color:"#131b28"}},
+    rightPriceScale:{borderColor:"#1e2735"},
+    timeScale:{borderColor:"#1e2735",timeVisible:true,secondsVisible:false},
+    width: el.clientWidth||800, height:h
   });
-  // supports / resistances
-  ctx.setLineDash([5,4]); ctx.font="11px system-ui";
-  (s.resistances||[]).forEach(v=>{ ctx.strokeStyle="#f59e0b"; ctx.beginPath(); ctx.moveTo(padL,y(v)); ctx.lineTo(padL+cw,y(v)); ctx.stroke(); ctx.fillStyle="#f59e0b"; ctx.fillText("R "+v, padL+cw+4, y(v)-3); });
-  (s.supports||[]).forEach(v=>{ ctx.strokeStyle="#38bdf8"; ctx.beginPath(); ctx.moveTo(padL,y(v)); ctx.lineTo(padL+cw,y(v)); ctx.stroke(); ctx.fillStyle="#38bdf8"; ctx.fillText("S "+v, padL+cw+4, y(v)+11); });
-  ctx.setLineDash([]);
-  // candles
-  candles.forEach((c,i)=>{
-    const x = padL + i*step + step/2, up = c.c>=c.o;
-    ctx.strokeStyle = up?"#22c55e":"#ef4444"; ctx.fillStyle = up?"#22c55e":"#ef4444";
-    ctx.beginPath(); ctx.moveTo(x,y(c.h)); ctx.lineTo(x,y(c.l)); ctx.stroke();
-    const y1=y(Math.max(c.o,c.c)), y2=y(Math.min(c.o,c.c));
-    ctx.fillRect(x-bw/2, y1, bw, Math.max(1,y2-y1));
+  const chart = LightweightCharts.createChart(host, baseOpts(host,340));
+  chart.priceScale("vol").applyOptions({scaleMargins:{top:0.82,bottom:0}});
+  const cs = chart.addCandlestickSeries({upColor:"#22c55e",downColor:"#ef4444",borderVisible:false,wickUpColor:"#22c55e",wickDownColor:"#ef4444"});
+  cs.setData(candles.map(c=>({time:c.t,open:c.o,high:c.h,low:c.l,close:c.c})));
+  const vol = chart.addHistogramSeries({priceScaleId:"vol",priceFormat:{type:"volume"}});
+  vol.setData(candles.map(c=>({time:c.t,value:c.v,color:c.c>=c.o?"rgba(34,197,94,0.45)":"rgba(239,68,68,0.45)"})));
+  function line(arr,color,width){
+    const ser = chart.addLineSeries({color:color,lineWidth:width||1,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
+    ser.setData(arr.map((v,i)=>v==null?null:{time:candles[i].t,value:v}).filter(Boolean));
+    return ser;
+  }
+  line((s.vwap||[]).slice(-candles.length), "#38bdf8", 2);
+  line((s.ema20||[]).slice(-candles.length), "#f59e0b", 1);
+  ["bullish","bearish"].forEach(tp=>{
+    (s.zones||[]).filter(z=>z.type===tp).slice(-2).forEach(z=>{
+      const col = tp==="bullish" ? "rgba(34,197,94,0.9)" : "rgba(239,68,68,0.9)";
+      cs.createPriceLine({price:z.top,color:col,lineWidth:1,lineStyle:2,title:"OB "+z.top});
+      cs.createPriceLine({price:z.bottom,color:col,lineWidth:1,lineStyle:2,title:""+z.bottom});
+    });
   });
-  // VWAP line (today segment-ish: full series slice)
-  const vwap = (s.vwap||[]).slice(-120);
-  ctx.strokeStyle="#38bdf8"; ctx.lineWidth=1.6; ctx.beginPath();
-  let started=false;
-  vwap.forEach((v,i)=>{ if(v==null){started=false;return;}
-    const x=padL+i*step+step/2; if(!started){ctx.moveTo(x,y(v));started=true;} else ctx.lineTo(x,y(v)); });
-  ctx.stroke(); ctx.lineWidth=1;
-  // EMA20
-  const ema = (s.ema20||[]).slice(-120);
-  ctx.strokeStyle="#f59e0b"; ctx.beginPath(); started=false;
-  ema.forEach((v,i)=>{ if(v==null){started=false;return;}
-    const x=padL+i*step+step/2; if(!started){ctx.moveTo(x,y(v));started=true;} else ctx.lineTo(x,y(v)); });
-  ctx.stroke();
-  // last price
-  const last = candles[candles.length-1].c;
-  ctx.strokeStyle="#8fa1b7"; ctx.setLineDash([2,3]);
-  ctx.beginPath(); ctx.moveTo(padL,y(last)); ctx.lineTo(padL+cw,y(last)); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle="#8fa1b7"; ctx.fillText("₹"+last, padL+cw+4, y(last)+4);
-  // x labels (first/mid/last)
-  ctx.fillStyle="#63738a";
-  [0, Math.floor(candles.length/2), candles.length-1].forEach(i=>{
-    const d=new Date(candles[i].t*1000);
-    ctx.fillText(d.toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}), padL+i*step, H-6);
+  (s.fvg||[]).slice(-3).forEach(z=>{
+    const col = z.type==="bullish" ? "rgba(56,189,248,0.85)" : "rgba(245,158,11,0.85)";
+    cs.createPriceLine({price:z.top,color:col,lineWidth:1,lineStyle:1,title:"FVG "+z.top});
+    cs.createPriceLine({price:z.bottom,color:col,lineWidth:1,lineStyle:1,title:""+z.bottom});
   });
-  // legend
-  ctx.fillStyle="#38bdf8"; ctx.fillText("— VWAP", padL+6, padT+12);
-  ctx.fillStyle="#f59e0b"; ctx.fillText("— EMA20", padL+66, padT+12);
-  ctx.fillStyle="rgba(34,197,94,.8)"; ctx.fillRect(padL+126, padT+4, 10, 8); ctx.fillStyle="#8fa1b7"; ctx.fillText("Bullish OB", padL+140, padT+12);
-  ctx.fillStyle="rgba(239,68,68,.8)"; ctx.fillRect(padL+216, padT+4, 10, 8); ctx.fillStyle="#8fa1b7"; ctx.fillText("Bearish OB", padL+230, padT+12);
+  (s.resistances||[]).slice(0,2).forEach(v=>cs.createPriceLine({price:v,color:"#f59e0b",lineWidth:1,lineStyle:2,title:"R "+v}));
+  (s.supports||[]).slice(0,2).forEach(v=>cs.createPriceLine({price:v,color:"#38bdf8",lineWidth:1,lineStyle:2,title:"S "+v}));
+  const markers = (s.sweeps||[]).filter(z=>z.t>=candles[0].t).map(z=>({
+    time:z.t, position: z.side.indexOf("bullish")===0 ? "belowBar" : "aboveBar",
+    shape: z.side.indexOf("bullish")===0 ? "arrowUp" : "arrowDown",
+    color: z.side.indexOf("bullish")===0 ? "#22c55e" : "#ef4444", text:"sweep"
+  }));
+  if(markers.length) cs.setMarkers(markers);
+  chart.subscribeCrosshairMove(param=>{
+    const el = $("#ohlcLegend"); if(!el) return;
+    const cd = param.seriesData && param.seriesData.get(cs);
+    if(cd && cd.close!=null){
+      const d = new Date(param.time*1000);
+      el.innerHTML = "<b>"+d.toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})+"</b> O ₹"+cd.open.toFixed(2)+" · H ₹"+cd.high.toFixed(2)+" · L ₹"+cd.low.toFixed(2)+" · C ₹"+cd.close.toFixed(2);
+    }
+  });
+  chart.timeScale().fitContent();
+  let rchart = null;
+  if(rhost){
+    rchart = LightweightCharts.createChart(rhost, baseOpts(rhost,104));
+    const rs = rchart.addLineSeries({color:"#a78bfa",lineWidth:2,priceLineVisible:false});
+    rs.setData((s.rsi||[]).slice(-candles.length).map((v,i)=>v==null?null:{time:candles[i].t,value:v}).filter(Boolean));
+    [70,30].forEach(v=>rs.createPriceLine({price:v,color:"#63738a",lineWidth:1,lineStyle:2,title:""+v}));
+    rchart.timeScale().fitContent();
+    let syncing = false;
+    const sync = (src,dst)=>{ src.timeScale().subscribeVisibleLogicalRangeChange(r=>{ if(syncing||!r) return; syncing=true; dst.timeScale().setVisibleLogicalRange(r); syncing=false; }); };
+    sync(chart, rchart); sync(rchart, chart);
+  }
+  window._lwMain = chart; window._lwRsi = rchart;
 }
 
 function renderBreakdown(){
@@ -455,12 +497,18 @@ function renderBreakdown(){
 async function loadBacktest(sym){
   const el=$("#backtest"); el.innerHTML='<div class="tag">Backtest load ho raha hai…</div>';
   try{
-    const r=await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}`);
+    const mode = ($("#btMode") && $("#btMode").value) || "daily";
+    const q = new URLSearchParams({symbol:sym, mode, sl:($("#btSL")||{}).value||1, rr:($("#btRR")||{}).value||2, cost:($("#btCost")||{}).value||0.10});
+    const r=await fetch(`/api/backtest?${q}`);
     const d=await r.json(); if(d.error) throw new Error(d.error);
     const cell=(lbl,b)=> b.signals?`<b>${lbl}:</b> ${b.signals} signals · win ${b.winPct}% · avg next-day ${b.avgNextDayPct}% (win ${b.avgWinPct}% / loss ${b.avgLossPct}%)`:`<b>${lbl}:</b> 0 signals (6 months sample)`;
-    el.innerHTML = `<div>${cell("Long rule",d.long)}</div><div style="margin-top:4px">${cell("Short rule",d.short)}</div>
-      <div class="tag" style="margin-top:6px">${d.rule} Bars: ${d.bars} daily candles.</div>
-      ${(d.recentTrades||[]).map(t=>`<div class="tag">${t.date} · ${t.side.toUpperCase()} @ ₹${t.entry} → next day ${t.nextDayPct}%</div>`).join("")}`;
+    const simCell=(lbl,b)=>{ if(!b||!b.trades) return `<b>${lbl}:</b> 0 trades`;
+      return `<b>${lbl}:</b> ${b.trades} trades · win ${b.winPct}% · expectancy ${b.expectancyPct}%/trade · PF ${b.profitFactor==null?"∞":b.profitFactor} · maxDD ${b.maxDrawdownPct}% · total ${b.totalPct}%`; };
+    const simTrades = d.simTrades || d.recentTrades || [];
+    el.innerHTML = (d.long?`<div>${cell("Long rule (next-day)",d.long)}</div><div style="margin-top:4px">${cell("Short rule (next-day)",d.short)}</div>`:"")
+      + (d.sim?`<div style="margin-top:8px"><b>SL/Target sim</b> (SL ${d.params?d.params.slPct:1}%, RR ${d.params?d.params.rr:2}, cost ${d.params?d.params.costPct:0.1}%):</div><div>${simCell("Long",d.sim.long)}</div><div>${simCell("Short",d.sim.short)}</div>`:"")
+      + `<div class="tag" style="margin-top:6px">${d.rule} Bars: ${d.bars}.</div>
+      ${simTrades.map(t=>`<div class="tag">${t.date} · ${t.side.toUpperCase()} @ ₹${t.entry}${t.exit?` → ₹${t.exit} (${t.reason}) ${t.pnlPct}%`:` → next day ${t.nextDayPct}%`}</div>`).join("")}`;
   }catch(e){ el.innerHTML='<div class="tag">Backtest error: '+e.message+'</div>'; }
 }
 
@@ -499,12 +547,28 @@ function renderJournal(){
     const cur=(priceMap[t.symbol]||{}).ltp;
     const pnl = cur!=null ? (cur-t.entry)*t.qty*(t.side==="long"?1:-1) : null;
     if(pnl!=null) tot+=pnl;
-    return `<tr><td>${t.symbol}</td><td>${t.side.toUpperCase()}</td><td>₹${t.entry}</td><td>${t.qty}</td><td>${cur!=null?"₹"+cur:"—"}</td><td class="${pnl>=0?"up":"dn"}">${pnl!=null?("₹"+pnl.toFixed(0)):"—"}</td><td><button data-del="${i}">✕</button></td></tr>`;
+    return `<tr><td>${t.symbol}</td><td>${t.side.toUpperCase()}</td><td>₹${t.entry}</td><td>${t.qty}</td><td>${cur!=null?"₹"+cur:"—"}</td><td class="${pnl>=0?"up":"dn"}">${pnl!=null?("₹"+pnl.toFixed(0)):"—"}</td><td><button data-close="${i}">Close</button> <button data-del="${i}">✕</button></td></tr>`;
   }).join("");
   el.innerHTML=`<table><tr><th>Symbol</th><th>Side</th><th>Entry</th><th>Qty</th><th>Now</th><th>P&amp;L</th><th></th></tr>${rows}</table><div style="margin-top:6px">Total paper P&amp;L: <b class="${tot>=0?"up":"dn"}">₹${tot.toFixed(0)}</b> <span class="tag">(free feed delayed ho sakta hai)</span></div>`;
   el.querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",()=>{
     journal.splice(+b.dataset.del,1); localStorage.setItem("fb_journal",JSON.stringify(journal)); renderJournal();
   }));
+  el.querySelectorAll("[data-close]").forEach(b=>b.addEventListener("click",()=>{
+    const t = journal[+b.dataset.close]; const cur = (priceMap[t.symbol]||{}).ltp;
+    if(cur==null){ banner("Close ke liye pehle scan refresh karo (current price chahiye)."); return; }
+    const pnl = (cur - t.entry) * t.qty * (t.side==="long"?1:-1);
+    const closed = JSON.parse(localStorage.getItem("fb_journal_closed")||"[]");
+    closed.unshift({...t, exit:cur, pnl:Math.round(pnl), closedTs:Date.now()});
+    localStorage.setItem("fb_journal_closed", JSON.stringify(closed));
+    journal.splice(+b.dataset.close,1); localStorage.setItem("fb_journal",JSON.stringify(journal)); renderJournal();
+  }));
+  const closedAll = JSON.parse(localStorage.getItem("fb_journal_closed")||"[]");
+  if(closedAll.length){
+    const wins = closedAll.filter(x=>x.pnl>0).length;
+    const tot = closedAll.reduce((a,x)=>a+x.pnl,0);
+    el.innerHTML += `<div style="margin-top:10px"><b>Closed paper trades:</b> ${closedAll.length} · win ${Math.round(wins/closedAll.length*100)}% · realized ₹${tot}</div>` +
+      closedAll.slice(0,8).map(x=>`<div class="tag">${x.symbol} ${x.side.toUpperCase()} ${x.qty} @ ₹${x.entry} → ₹${x.exit} · <span class="${x.pnl>=0?"up":"dn"}">₹${x.pnl}</span></div>`).join("");
+  }
 }
 function paperTrade(side){
   const r=priceMap[selected]; if(!r){ banner("Pehle scan load hone do / stock select karo."); return; }
@@ -529,6 +593,75 @@ fetch("/api/health").then(r=>r.json()).then(h=>{
   $("#healthPill").innerHTML = `data: <b>${h.ok?"live":"down"}</b> · universe ${h.universe}`;
 }).catch(()=>{ $("#healthPill").innerHTML='data: <b>backend down</b>'; });
 
+// ---- v3: trade plan, position sizer, confluence/delivery/PCR ----
+function renderTradePlan(s){
+  const el = $("#tradePlan"); if(!el) return;
+  const p = s.tradePlan;
+  if(!p){ el.innerHTML = '<div class="tag">Trade plan: ATR data nahi mila (zyada candles load karo / daily TF try karo).</div>'; return; }
+  const col = p.direction==="LONG" ? "var(--green)" : "var(--red)";
+  el.innerHTML = `<div style="background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px">
+    <b style="color:${col}">Trade plan (${p.direction})</b> · entry zone <b>₹${p.zoneLow} – ₹${p.zoneHigh}</b> (ref ₹${p.entry})
+    · SL <b>₹${p.stopLoss}</b> · T1 ₹${p.target1} (1R) · T2 ₹${p.target2} (2R) · risk/share ₹${p.riskPerShare} · ATR ₹${p.atr}
+    <span class="tag">— rule-based plan (VWAP side + 1.5×ATR SL), advice nahi.</span></div>`;
+}
+function fillSizer(s){
+  const p = s.tradePlan;
+  const e = $("#szEntry"), sl = $("#szSL"); if(!e) return;
+  e.value = p ? p.entry : s.ltp;
+  if(p) sl.value = p.stopLoss;
+  calcSizer();
+}
+function calcSizer(){
+  const out = $("#szOut"); if(!out) return;
+  const cap = parseFloat($("#szCapital").value), rp = parseFloat($("#szRiskPct").value);
+  const entry = parseFloat($("#szEntry").value), sl = parseFloat($("#szSL").value);
+  const lot = Math.max(1, parseFloat($("#szLot").value)||1);
+  if(!(cap>0 && rp>0 && entry>0 && sl>0 && entry!==sl)){
+    out.textContent = "Sizer: Capital, Risk%, Entry aur SL sahi se bharo (entry ≠ SL)."; return;
+  }
+  const riskAmt = cap * rp / 100, perShare = Math.abs(entry - sl);
+  const qty = Math.floor(riskAmt / perShare);
+  const lots = Math.floor(qty / lot);
+  out.innerHTML = `Risk amount <b>₹${riskAmt.toFixed(0)}</b> · per-share risk ₹${perShare.toFixed(2)} · qty <b>${qty} shares</b>` +
+    (lot>1 ? ` (= <b>${lots} lots</b> × ${lot})` : "") +
+    ` · position value <b>₹${(qty*entry).toLocaleString("en-IN")}</b> · SL distance ${((Math.abs(entry-sl)/entry)*100).toFixed(2)}%`;
+}
+["szCapital","szRiskPct","szEntry","szSL","szLot"].forEach(id=>{
+  const el = document.getElementById(id); if(el) el.addEventListener("input", calcSizer);
+});
+if($("#btRun")) $("#btRun").addEventListener("click", ()=>{ if(selected) loadBacktest(selected); });
+
+async function loadConfluenceDelivery(sym){
+  const cl = $("#confluenceLine"), dl = $("#deliveryLine"); if(!cl) return;
+  cl.textContent = "Multi-timeframe confluence load ho raha hai…";
+  dl.textContent = "Official EOD delivery/OI check ho raha hai…";
+  try{
+    const d = await (await fetch("/api/confluence?symbol="+encodeURIComponent(sym))).json();
+    cl.innerHTML = d.error ? ("Confluence error: "+d.error)
+      : `<b>${sym} confluence: ${d.label}</b> (score ${d.confluenceScore}) · ` + d.timeframes.map(t=>`${t.tf}: ${t.detail}`).join(" · ");
+  }catch(e){ cl.textContent = "Confluence error: "+e.message; }
+  try{
+    const d = await (await fetch("/api/delivery?symbol="+encodeURIComponent(sym))).json();
+    if(d.available){
+      const dv = d.delivery||{}, fo = d.futuresOi||{};
+      dl.innerHTML = `Official EOD (${dv.date||fo.date||""}): close ₹${dv.close??"—"} · delivery ${dv.deliveryPct??"—"}%` +
+        (dv.deliveryQty?` (${dv.deliveryQty} qty)`:"") + ` · futures OI ${fo.openInterest??"—"}` + (fo.expiry?` (exp ${fo.expiry})`:"");
+    } else {
+      dl.textContent = "Official EOD: " + (d.reason || "archives is network se reachable nahi (404/HTML) — Render/other IP se chal sakta hai.");
+    }
+  }catch(e){ dl.textContent = "Delivery error: "+e.message; }
+}
+async function loadOptionStats(sym){
+  const el = $("#optionLine"); if(!el) return;
+  el.textContent = "PCR/Max-Pain check ho raha hai (free Dhan/Angel key ya NSE-public)…";
+  try{
+    const d = await (await fetch("/api/optionstats?symbol="+encodeURIComponent(sym))).json();
+    el.innerHTML = d.available
+      ? `PCR <b>${d.pcr}</b> · Max-Pain <b>${d.maxPain}</b> · spot ₹${d.spot??"—"} · via ${d.provider} · CE OI ${d.totalCeOI} / PE OI ${d.totalPeOI}`
+      : "PCR/Max-Pain: " + (d.reason || "available nahi");
+  }catch(e){ el.textContent = "PCR error: "+e.message; }
+}
+
 // ---- settings (free BYOK keys) + server alerts + PWA ----
 let deferredInstall = null;
 window.addEventListener("beforeinstallprompt", e=>{
@@ -545,7 +678,7 @@ async function loadSettingsUI(){
   try{
     const st = await (await fetch("/api/settings")).json();
     $("#providerStatus").innerHTML =
-      `OI provider: <b>${st.oiProvider}</b> · Dhan ${st.dhan.configured?"✅ ("+st.dhan.clientId+")":"❌ key nahi"} · Angel ${st.angel.configured?"✅ ("+st.angel.clientCode+")":"❌ key nahi"} · Telegram ${st.telegram.configured?"✅ chat "+st.telegram.chatId:"❌ setup nahi"}`;
+      `OI provider: <b>${st.oiProvider}</b> · Dhan ${st.dhan.configured?"✅ ("+st.dhan.clientId+")":"❌ key nahi"} · Angel ${st.angel.configured?"✅ ("+st.angel.clientCode+")":"❌ key nahi"} · Telegram ${st.telegram.configured?"✅ chat "+st.telegram.chatId:"❌ setup nahi"} · DB ${st.databaseBackend||"file"} · Push ${st.push&&st.push.configured?"✅":"(Enable dabao)"}`;
     $("#tgStatus").textContent = st.telegram.configured ? "Telegram configured hai — Test dabao check karne ke liye." : "Telegram abhi configured nahi hai (upar steps follow karo, 2 minute lagta hai).";
     $("#oiStatus").textContent = (st.dhan.configured||st.angel.configured)
       ? "OI key lagi hai — agle Refresh scan pe Top-20 stocks ka live OI + build-up aayega."
@@ -597,6 +730,44 @@ $("#alertAdd").addEventListener("click", async ()=>{
   if(!r.ok){ banner("Alert add fail: " + (d.error||r.status)); return; }
   banner(`Alert add ho gaya: ${sym} · ${body.kind}. Agle scan refresh pe check hoga.`);
   loadAlertsUI();
+});
+
+// Web-Push (VAPID, free self-generated keys server pe) + DATABASE_URL save
+function _urlB64ToUint8Array(base64String){
+  const padding = "=".repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g,"+").replace(/_/g,"/");
+  const raw = atob(base64);
+  return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));
+}
+async function enablePush(){
+  const st = $("#pushStatus");
+  try{
+    if(!("serviceWorker" in navigator) || !("PushManager" in window)){ st.textContent = "Is browser me Push API nahi hai (Chrome/Edge desktop ya Android Chrome try karo)."; return; }
+    const perm = await Notification.requestPermission();
+    if(perm !== "granted"){ st.textContent = "Notification permission nahi mili — browser settings se allow karo."; return; }
+    const reg = await navigator.serviceWorker.ready;
+    const keyRes = await (await fetch("/api/push/key")).json();
+    if(!keyRes.configured || !keyRes.publicKey){ st.textContent = "Push key server pe ready nahi: " + (keyRes.reason||""); return; }
+    let sub = await reg.pushManager.getSubscription();
+    if(!sub){
+      sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:_urlB64ToUint8Array(keyRes.publicKey)});
+    }
+    const r = await fetch("/api/push/subscribe", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({subscription:sub.toJSON()})});
+    const d = await r.json();
+    st.textContent = r.ok ? "Push ON hai — ab alerts app band ho tab bhi browser me aayenge. Test dabao check karne ke liye." : ("Subscribe fail: " + (d.error||r.status));
+  }catch(e){ st.textContent = "Push error: " + e.message; }
+}
+if($("#pushBtn")) $("#pushBtn").addEventListener("click", enablePush);
+if($("#pushTest")) $("#pushTest").addEventListener("click", async ()=>{
+  const r = await fetch("/api/push/test", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
+  const d = await r.json();
+  banner(r.ok ? "Push test bhej diya — notification check karo." : ("Push test: " + (d.detail||"koi subscription nahi")));
+});
+if($("#dbSave")) $("#dbSave").addEventListener("click", async ()=>{
+  const url = $("#dbUrl").value.trim();
+  if(!url){ banner("DATABASE_URL khali hai — Supabase/Neon free project ka connection string daalo."); return; }
+  await saveSettings({DATABASE_URL:url}, "Database URL save — backend status upar refresh hoga (file fallback automatic hai agar DB na mile).");
+  $("#dbUrl").value = "";
 });
 
 renderJournal();

@@ -147,5 +147,117 @@ class TestMarketDataParsers(unittest.TestCase):
             md.with_retry(always_fail, attempts=2, base_delay=0.01)
 
 
+class TestIndicatorsV3(unittest.TestCase):
+    def test_rsi_extremes(self):
+        up = [100 + i for i in range(30)]
+        r = fb.indicators.rsi_series(up)
+        self.assertEqual(r[-1], 100.0)
+        flat = [100.0] * 30
+        self.assertEqual(fb.indicators.rsi_series(flat)[-1], 50.0)
+        self.assertIsNone(r[5])
+
+    def test_atr_and_macd_lengths(self):
+        cs = [{"t": i, "o": 100.0, "h": 102.0, "l": 99.0, "c": 101.0, "v": 1} for i in range(60)]
+        atr = fb.indicators.atr_series(cs)
+        self.assertTrue(all(x is not None for x in atr[14:]))
+        line, sig, hist = fb.indicators.macd_series([c["c"] for c in cs])
+        self.assertEqual(len(line), 60)
+        self.assertTrue(any(x is not None for x in hist))
+
+    def test_fvg_detect_and_fill(self):
+        def C(o, h, l, c):
+            return {"t": 0, "o": o, "h": h, "l": l, "c": c, "v": 1}
+        cs = [C(100, 101, 99, 100), C(100, 101, 99, 100),          # i=2 gap: low 102 > high[0] 101
+              C(101, 103, 102, 102.5), C(102, 103, 102, 102.5)]
+        fvg = fb.indicators.detect_fvg(cs)
+        self.assertTrue(any(z["type"] == "bullish" and z["bottom"] == 101 and z["top"] == 102 for z in fvg), fvg)
+        cs.append(C(100, 101, 100.5, 100.8))  # trades through zone bottom -> filled
+        fvg2 = fb.indicators.detect_fvg(cs)
+        self.assertFalse(any(z["type"] == "bullish" for z in fvg2), fvg2)
+
+    def test_sweep_detect(self):
+        def C(o, h, l, c):
+            return {"t": 0, "o": o, "h": h, "l": l, "c": c, "v": 1}
+        cs = [C(100, 101, 99, 100) for _ in range(12)]
+        cs[11] = C(100, 103, 99.5, 100.5)  # wick above prior high 101, closes inside
+        sweeps = fb.indicators.detect_liquidity_sweeps(cs)
+        self.assertTrue(any(s["side"] == "bearish_sweep" for s in sweeps), sweeps)
+
+    def test_trade_plan_math(self):
+        p = fb.indicators.build_trade_plan(110.0, 105.0, 4.0)
+        self.assertEqual(p["direction"], "LONG")
+        self.assertEqual(p["entry"], 105.0)
+        self.assertAlmostEqual(p["target1"] - p["entry"], p["riskPerShare"])
+        self.assertAlmostEqual(p["target2"] - p["entry"], 2 * p["riskPerShare"])
+        s = fb.indicators.build_trade_plan(100.0, 105.0, 4.0)
+        self.assertEqual(s["direction"], "SHORT")
+        self.assertAlmostEqual(s["entry"] - s["target1"], s["riskPerShare"])
+
+    def test_pcr_maxpain(self):
+        rows = [{"strike": 100, "ce_oi": 1000, "pe_oi": 2000},
+                {"strike": 110, "ce_oi": 500, "pe_oi": 250}]
+        out = fb.indicators.pcr_maxpain(rows)
+        self.assertEqual(out["pcr"], 1.5)
+        self.assertEqual(out["maxPain"], 100.0)
+
+    def test_sim_target_and_sl_first(self):
+        def C(o, h, l, c):
+            return {"t": 0, "o": o, "h": h, "l": l, "c": c, "v": 1}
+        cs = [C(100, 100, 100, 100)] * 3 + [C(100, 103, 99.5, 102.5), C(102, 103, 101, 102)]
+        sig = lambda i, _cs: "long" if i == 2 else None
+        lng, sht, trades = fb.indicators.simulate_sl_target(cs, sig, sl_pct=1.0, rr=2.0, cost_pct=0.0, slip_pct=0.0)
+        self.assertEqual(trades[0]["reason"], "TARGET")
+        self.assertAlmostEqual(trades[0]["pnlPct"], 2.0, places=2)
+        cs2 = [C(100, 100, 100, 100)] * 3 + [C(100, 103, 98, 100)]
+        _, _, tr2 = fb.indicators.simulate_sl_target(cs2, sig, sl_pct=1.0, rr=2.0, cost_pct=0.0, slip_pct=0.0)
+        self.assertEqual(tr2[0]["reason"], "SL")  # both touched -> SL first (pessimistic)
+
+    def test_state_store_file_roundtrip(self):
+        import state_store
+        if (os.environ.get("DATABASE_URL") or ""):
+            self.skipTest("DATABASE_URL set — file backend test skipped")
+        state_store.set_json("_test_v3", {"a": 1})
+        self.assertEqual(state_store.get_json("_test_v3"), {"a": 1})
+        try:
+            os.remove(os.path.join(state_store.STATE_DIR, "_test_v3.json"))
+        except Exception:
+            pass
+
+
+class TestBhavcopyParsers(unittest.TestCase):
+    def test_delivery_nse_format(self):
+        text = ("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,DELIV_QTY,%DELIV_QTY\n"
+                "RELIANCE,EQ,2500,2550,2480,2540,2540,2500,1000000,234000,23.40\n"
+                "TCS,EQ,3000,3050,2980,3040,3040,3020,500000,100000,20.00\n")
+        row = md.parse_delivery_row(text, "RELIANCE")
+        self.assertEqual(row["deliveryPct"], 23.4)
+        self.assertEqual(row["deliveryQty"], 234000)
+        self.assertAlmostEqual(row["pctChange"], 1.6)
+
+    def test_futures_oi_nearest_expiry(self):
+        from datetime import date
+        text = ("INSTRUMENT_TYPE,SYMBOL,EXPIRY_DT,OPEN,HIGH,LOW,CLOSE,OPEN_INT\n"
+                "FUTSTK,RELIANCE,30-Dec-2026,2500,2550,2480,2540,5000000\n"
+                "FUTSTK,RELIANCE,27-Jan-2027,2520,2560,2500,2550,3000000\n"
+                "OPTSTK,RELIANCE,30-Dec-2026,10,12,9,11,999999\n")
+        row = md.parse_futures_oi_row(text, "RELIANCE", on_date=date(2026, 12, 19))
+        self.assertEqual(row["openInterest"], 5000000)
+        self.assertEqual(row["expiry"], "30-Dec-2026")
+
+    def test_option_rows_and_broker_normalizers(self):
+        payload = {"records": {"data": [{"strikePrice": 100,
+                                          "CE": {"openInterest": 10, "changeinOpenInterest": 2},
+                                          "PE": {"openInterest": 20, "changeinOpenInterest": -1}}]}}
+        rows = md.parse_option_chain_rows(payload)
+        self.assertEqual(rows[0]["ce_oi"], 10.0)
+        dhan_rows = oi.rows_from_dhan_oc({"100": {"ce": {"oi": 5}, "pe": {"oi": 7}}})
+        self.assertEqual(dhan_rows[0]["pe_oi"], 7.0)
+        angel_rows = oi.rows_from_angel_greeks([
+            {"strikePrice": "100", "strikeType": "CE", "openInterest": "11"},
+            {"strikePrice": "100", "strikeType": "PE", "openInterest": "22"}])
+        self.assertEqual(angel_rows[0]["ce_oi"], 11.0)
+        self.assertEqual(angel_rows[0]["pe_oi"], 22.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

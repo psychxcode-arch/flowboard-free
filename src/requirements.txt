@@ -1,3 +1,6 @@
 Flask>=3.0
 # yfinance = free fallback candle fetcher (no API key). Raw Yahoo chart API is primary.
 yfinance>=0.2.50
+# Optional v3 extras (free): Web Push via VAPID, Postgres via DATABASE_URL (Supabase/Neon free)
+pywebpush>=1.14
+psycopg[binary]>=3.1

@@ -13,7 +13,9 @@ KEYS = [
     "DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN",
     "ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN", "ANGEL_TOTP_SECRET",
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
-    "OI_PROVIDER",  # auto | dhan | angel | none
+    "OI_PROVIDER",  # auto | dhan | angel | nse | none
+    "DATABASE_URL",  # optional Postgres (Supabase/Neon free) — env/dashboard se set karo, file me likhne par ehtiyat
+    "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
 ]
 
 
@@ -72,4 +74,6 @@ def status():
         "telegram": {"configured": bool(cfg.get("TELEGRAM_BOT_TOKEN") and cfg.get("TELEGRAM_CHAT_ID")),
                      "chatId": mask(cfg.get("TELEGRAM_CHAT_ID", ""))},
         "oiProvider": cfg.get("OI_PROVIDER") or "auto",
+        "database": {"configured": bool(cfg.get("DATABASE_URL"))},
+        "push": {"configured": bool(cfg.get("VAPID_PUBLIC_KEY") and cfg.get("VAPID_PRIVATE_KEY"))},
     }

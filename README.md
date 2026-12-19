@@ -19,7 +19,7 @@ python app.py
 Dependencies: Python 3.10+, Flask (+ free `yfinance` fallback, `pip install -r requirements.txt` se dono). Aur koi paid API/package nahi. Bina login ke data: NSE official public indices + Yahoo candles (rate-limiter/retry/cache ke saath).
 Pehli scan ~12–30 sec leti hai (187 stocks parallel), phir 3 minute cache (`build/scan_cache.json`).
 
-Tests: `python -m unittest discover -s tests -v` (17 tests — build-up classification, score weights, alert triggers, OB detection, NSE/yfinance parsers, rate-limiter/retry).
+Tests: `python -m unittest discover -s tests -v` (28 tests — indicators/FVG/sweeps, SL-target sim, PCR/max-pain, bhavcopy parsers, state store, masking). Full stack mapping: `docs/BLUEPRINT.md`.
 
 ## Free me kya-kya jud gaya hai (v2)
 
@@ -34,6 +34,14 @@ Tests: `python -m unittest discover -s tests -v` (17 tests — build-up classifi
 | **Telegram alerts** | ✅ Free BotFather bot — UI me setup steps. Keys `.env`/hosting env me, kabhi git me nahi |
 | **Live OI + build-up labels** | ✅ Pluggable: **Dhan** (free account) ya **Angel One SmartAPI** (free) — apni keys Settings panel se dalo. Bina keys ke score v1 weights (price/VWAP/sector) pe chalta hai, OI component auto jud jata hai (weights: Momentum30+VWAP20+Range10+Sector15+OI25) |
 | **PWA (phone install)** | ✅ manifest + service worker + icons (`static/icons/`) |
+| **v3 chart upgrade** | ✅ TradingView Lightweight Charts (vendored) — crosshair OHLC, zoom/pan, volume, RSI pane, FVG zones, liquidity-sweep markers |
+| **Trade plan + position sizer** | ✅ ATR plan card (entry zone/SL/T1/T2) + capital/risk sizer widget |
+| **Backtest v2** | ✅ SL/Target sim with charges (daily + intraday VWAP-cross modes), profit factor + drawdown |
+| **Confluence + PCR/Max-Pain** | ✅ `/api/confluence` (5m/15m/daily), `/api/optionstats` (broker chain se PCR/max-pain, warna honest unavailable) |
+| **Official EOD delivery/OI** | ✅ Bhavcopy fetcher+parsers (`/api/delivery`) — archives reachable hon to data, warna honest reason (bot-wall tested) |
+| **Web Push (VAPID)** | ✅ Auto-generated keys, subscribe/test endpoints, UI button |
+| **Persistent DB (optional)** | ✅ `DATABASE_URL` (Supabase/Neon free Postgres) lagane par alerts/snapshots/history DB me; warna file fallback |
+| **Landing page** | ✅ `/landing` static page |
 | **Free deploy ready** | ✅ `render.yaml` (Render free), `Dockerfile` (HF Spaces/Oracle), `Procfile` — details `docs/DEPLOY.md` |
 
 ## Free keys kahan se (sab free, optional)
@@ -50,12 +58,15 @@ Details: `docs/DATA_SOURCES.md` (source-by-source free/paid reality), `docs/DEPL
 ```
 liquidity-board-free/
   src/
-    app.py              Flask backend: /api/scan /stock /backtest /settings /alerts /telegram/test
+    app.py              Flask backend: /api/scan /stock /backtest /settings /alerts /telegram/test /delivery /confluence /optionstats /push/*
     universe.py         ~187 symbol + sector list (edit freely)
-    oi_providers.py     Dhan + Angel OI providers, build-up classification, OI snapshots
+    market_data.py      Yahoo raw -> yfinance fallback, NSE public client, official bhavcopy (delivery/OI)
+    indicators.py       RSI/ATR/MACD, FVG, sweeps, trade plan, PCR/max-pain, SL-target simulator
+    oi_providers.py     Dhan + Angel OI providers, build-up classification, OI snapshots, option snapshots
     telegram_alerts.py  Telegram sender (BotFather bot)
+    state_store.py      File/Postgres (DATABASE_URL) persistent state — alerts, snapshots, score history, push subs
     config_store.py     .env se keys (masked status API, secrets kabhi return nahi)
-    static/             index.html, manifest.webmanifest, sw.js, icons/
+    static/             index.html, landing.html, manifest.webmanifest, sw.js, icons/, vendor/ (Lightweight Charts)
   tests/                unittest (11 tests)
   build/                scan cache, alerts, OI snapshots (gitignored runtime state)
   render.yaml / Dockerfile / Procfile   free deploy configs

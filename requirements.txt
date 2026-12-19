@@ -2,3 +2,5 @@
 Flask>=3.0
 gunicorn>=21.0
 yfinance>=0.2.50
+pywebpush>=1.14
+psycopg[binary]>=3.1

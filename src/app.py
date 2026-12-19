@@ -25,8 +25,10 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from universe import UNIVERSE
 import config_store
+import indicators
 import market_data
 import oi_providers
+import state_store
 from telegram_alerts import send_telegram, telegram_configured
 
 STATIC = os.path.join(BASE, "static")
@@ -237,6 +239,26 @@ def do_scan():
         for r in bull + bear:
             if r.get("buildup") and r["buildup"] != "OI UNAVAILABLE":
                 r["tag"] = r["buildup"]
+    # score history + rank deltas vs previous scan (persistent: file or Postgres via DATABASE_URL)
+    try:
+        hist = state_store.get_json("score_history", []) or []
+        last = hist[-1] if hist else None
+        bull_rank_now = {x["symbol"]: i + 1 for i, x in enumerate(bull)}
+        if last and last.get("scores"):
+            prev_rank = last.get("bullRank") or {}
+            for r in rows:
+                ps = last["scores"].get(r["symbol"])
+                r["prevScore"] = ps
+                r["scoreDelta"] = round(r["bullScore"] - ps, 1) if ps is not None else None
+                pr = prev_rank.get(r["symbol"])
+                cr = bull_rank_now.get(r["symbol"])
+                r["rankDelta"] = (pr - cr) if (pr and cr) else None
+        hist.append({"ts": int(time.time()),
+                     "scores": {r["symbol"]: r["bullScore"] for r in rows},
+                     "bullRank": bull_rank_now})
+        state_store.set_json("score_history", hist[-24:])
+    except Exception:
+        pass
     for r in rows:
         r.pop("_rangePos", None)
     # _rangePos deleted AFTER attach_oi (needs it) — but board rows above used it already.
@@ -285,16 +307,13 @@ ALERT_KINDS = {"vwap_above", "vwap_below", "price_above", "price_below", "top_bu
 
 def load_alerts():
     try:
-        with open(ALERTS_FILE, encoding="utf-8") as f:
-            return json.load(f)
+        return state_store.get_json("alerts", []) or []
     except Exception:
         return []
 
 
 def save_alerts(alerts):
-    os.makedirs(BUILD, exist_ok=True)
-    with open(ALERTS_FILE, "w", encoding="utf-8") as f:
-        json.dump(alerts, f)
+    state_store.set_json("alerts", alerts)
 
 
 def evaluate_alert(alert, row, bull3, bear3):
@@ -336,6 +355,10 @@ def check_alerts(data):
                    + (f" · VWAP dist {row.get('vwapDist')}%" if row.get("vwapDist") is not None else "")
                    + (f"\nOI: {row.get('buildup')} ({row.get('oiPct')}%)" if row.get("buildup") else ""))
             ok, detail = send_telegram(msg)
+            try:
+                send_push_all(msg)
+            except Exception:
+                pass
             a["coolUntil"] = now + 3600
             a["lastFired"] = int(now)
             a["lastResult"] = "telegram: " + detail
@@ -434,13 +457,15 @@ def health():
                     "cachedAt": _cache["ts"] or None, "source": "Yahoo Finance chart API (free)",
                     "oiProvider": oi_providers.chosen_provider(),
                     "telegram": st["telegram"]["configured"],
+                    "push": st.get("push", {}).get("configured", False),
+                    "databaseBackend": state_store.backend_name(),
                     "dataProviders": {"yahooRaw": True, "yfinance": market_data.yfinance_available(),
                                       "nsePublic": True, "rateLimit": "global limiter + retry/backoff + disk candle cache"}})
 
 
 @app.get("/api/settings")
 def api_settings_get():
-    return jsonify(config_store.status())
+    return jsonify({**config_store.status(), "databaseBackend": state_store.backend_name()})
 
 
 @app.post("/api/settings")
@@ -450,7 +475,7 @@ def api_settings_post():
     if not updates:
         return jsonify({"error": "koi valid key field nahi mili"}), 400
     config_store.save_settings(updates)
-    return jsonify(config_store.status())
+    return jsonify({**config_store.status(), "databaseBackend": state_store.backend_name()})
 
 
 @app.post("/api/telegram/test")
@@ -538,14 +563,24 @@ def api_stock():
         vwap_series.append(round(pv / vol, 2) if vol > 0 else None)
     ltp = closes[-1]
     supports, resistances = sr_levels(candles, ltp)
+    rsi_s = indicators.rsi_series(closes, 14)
+    atr_s = indicators.atr_series(candles, 14)
+    atr_last = next((x for x in reversed(atr_s) if x is not None), None)
+    macd_s, signal_s, hist_s = indicators.macd_series(closes)
+    plan = indicators.build_trade_plan(ltp, vwap_series[-1] if vwap_series else None, atr_last)
     return jsonify({
         "symbol": sym, "ltp": round(ltp, 2),
         "candles": candles, "vwap": vwap_series,
         "ema9": ema_series(closes, 9), "ema20": ema_series(closes, 20),
+        "rsi": rsi_s, "atr": atr_s, "atrLast": atr_last,
+        "macd": macd_s, "macdSignal": signal_s, "macdHist": hist_s,
+        "fvg": indicators.detect_fvg(candles),
+        "sweeps": indicators.detect_liquidity_sweeps(candles),
+        "tradePlan": plan,
         "zones": detect_order_blocks(candles),
         "supports": supports, "resistances": resistances,
         "aboveVwap": bool(vwap_series[-1] and ltp > vwap_series[-1]),
-        "note": "Order-block rule: opposite-colour origin candle followed within 3 candles by displacement breaking its prior swing, body >= 0.8x origin range. Educational model, not institutional data.",
+        "note": "Order-block rule: opposite-colour origin candle followed within 3 candles by displacement breaking its prior swing, body >= 0.8x origin range. FVG = 3-candle imbalance (low[i]>high[i-2] bullish). Sweep = wick beyond prior-10 swing, close back inside. Educational models, not institutional data.",
     })
 
 
@@ -554,6 +589,52 @@ def api_backtest():
     sym = valid_symbol()
     if not sym:
         return jsonify({"error": "invalid symbol"}), 400
+    mode = (request.args.get("mode") or "daily").lower()
+
+    def _f(name, default):
+        try:
+            return float(request.args.get(name, default))
+        except Exception:
+            return default
+
+    sl_pct, rr, cost_pct = _f("sl", 1.0), _f("rr", 2.0), _f("cost", 0.10)
+    if mode == "intraday":
+        try:
+            _, candles = yahoo_chart(f"{sym}.NS", "5d", "5m")
+        except Exception as e:
+            return jsonify({"error": str(e)}), 502
+        vwaps, pv, vol, cur, day_last = [], 0.0, 0.0, None, {}
+        for idx, c in enumerate(candles):
+            d = datetime.fromtimestamp(c["t"], IST).date()
+            if d != cur:
+                cur, pv, vol = d, 0.0, 0.0
+            tp = (c["h"] + c["l"] + c["c"]) / 3
+            pv += tp * c["v"]
+            vol += c["v"]
+            vwaps.append(pv / vol if vol else None)
+            day_last[d] = idx
+
+        def sig(i, cs):
+            if i < 1 or vwaps[i] is None or vwaps[i - 1] is None:
+                return None
+            if datetime.fromtimestamp(cs[i]["t"], IST).date() != datetime.fromtimestamp(cs[i - 1]["t"], IST).date():
+                return None
+            if cs[i - 1]["c"] <= vwaps[i - 1] and cs[i]["c"] > vwaps[i] and cs[i]["c"] > cs[i]["o"]:
+                return "long"
+            if cs[i - 1]["c"] >= vwaps[i - 1] and cs[i]["c"] < vwaps[i] and cs[i]["c"] < cs[i]["o"]:
+                return "short"
+            return None
+
+        def same_day(idx):
+            return day_last.get(datetime.fromtimestamp(candles[idx]["t"], IST).date(), idx)
+
+        sl_agg, ss_agg, trades_sim = indicators.simulate_sl_target(
+            candles, sig, sl_pct=sl_pct, rr=rr, cost_pct=cost_pct, max_hold_bars=75, same_day_exit=same_day)
+        recent = [{**t, "date": datetime.fromtimestamp(t["t"], IST).strftime("%m-%d %H:%M")} for t in trades_sim[-10:][::-1]]
+        return jsonify({"symbol": sym, "mode": "intraday", "bars": len(candles),
+                        "params": {"slPct": sl_pct, "rr": rr, "costPct": cost_pct},
+                        "rule": "Intraday 5m VWAP-cross entry, SL/Target simulation, same-day exit, SL-first if both touch in a candle, charges subtracted.",
+                        "sim": {"long": sl_agg, "short": ss_agg}, "recentTrades": recent})
     try:
         _, candles = yahoo_chart(f"{sym}.NS", "6mo", "1d")
     except Exception as e:
@@ -587,10 +668,196 @@ def api_backtest():
                 "avgWinPct": round(sum(wins) / len(wins), 2) if wins else 0,
                 "avgLossPct": round(sum(x for x in v if x <= 0) / max(1, len(v) - len(wins)), 2)}
 
-    return jsonify({"symbol": sym, "bars": len(candles),
-                    "rule": "Long: close>EMA20, day>=+0.8%, green candle -> measure next-day close. Short mirrored. Past sample, not a promise.",
+    def _daily_sig(i, cs):
+        if i < 20 or ema20[i] is None or cs[i - 1]["c"] == 0:
+            return None
+        pct_d = (cs[i]["c"] / cs[i - 1]["c"] - 1) * 100
+        if cs[i]["c"] > ema20[i] and pct_d >= 0.8 and cs[i]["c"] > cs[i]["o"]:
+            return "long"
+        if cs[i]["c"] < ema20[i] and pct_d <= -0.8 and cs[i]["c"] < cs[i]["o"]:
+            return "short"
+        return None
+
+    sim_long, sim_short, sim_trades = indicators.simulate_sl_target(
+        candles, _daily_sig, sl_pct=sl_pct, rr=rr, cost_pct=cost_pct, max_hold_bars=5)
+    sim_recent = [{"date": datetime.fromtimestamp(t["t"], IST).strftime("%Y-%m-%d"),
+                   "side": t["side"], "entry": t["entry"], "exit": t["exit"],
+                   "reason": t["reason"], "pnlPct": t["pnlPct"]} for t in sim_trades[-10:][::-1]]
+    return jsonify({"symbol": sym, "mode": "daily", "bars": len(candles),
+                    "params": {"slPct": sl_pct, "rr": rr, "costPct": cost_pct},
+                    "rule": "Long: close>EMA20, day>=+0.8%, green candle -> measure next-day close. Short mirrored. Past sample, not a promise. sim = SL/Target model with charges.",
                     "long": agg(stats["long"]), "short": agg(stats["short"]),
+                    "sim": {"long": sim_long, "short": sim_short},
+                    "simTrades": sim_recent,
                     "recentTrades": trades[-10:][::-1]})
+
+
+@app.get("/api/delivery")
+def api_delivery():
+    """Official EOD delivery% + futures OI from NSE/BSE bhavcopy archives (no login)."""
+    sym = valid_symbol()
+    if not sym:
+        return jsonify({"error": "invalid symbol"}), 400
+    return jsonify(market_data.fetch_official_eod(sym))
+
+
+@app.get("/api/confluence")
+def api_confluence():
+    """Multi-timeframe alignment: 5m + 15m + daily close vs EMA20 (& VWAP intraday)."""
+    sym = valid_symbol()
+    if not sym:
+        return jsonify({"error": "invalid symbol"}), 400
+    tfs = []
+    total = 0
+    for label, rng, interval in (("5m", "5d", "5m"), ("15m", "5d", "15m"), ("Daily", "6mo", "1d")):
+        try:
+            _, candles = yahoo_chart(f"{sym}.NS", rng, interval)
+            closes = [c["c"] for c in candles]
+            ema = indicators.ema_series(closes, 20)
+            last, e20 = closes[-1], ema[-1]
+            above_ema = bool(e20 is not None and last > e20)
+            score = 1 if above_ema else (-1 if e20 is not None else 0)
+            detail = f"close {last:.2f} vs EMA20 {e20}"
+            if interval != "1d":
+                last_day = datetime.fromtimestamp(candles[-1]["t"], IST).date()
+                today_cs = [c for c in candles if datetime.fromtimestamp(c["t"], IST).date() == last_day]
+                vw = vwap_of(today_cs)
+                if vw:
+                    above_vw = last > vw
+                    detail += f" · VWAP {vw:.2f} ({'above' if above_vw else 'below'})"
+                    score = (1 if (above_ema and above_vw) else (-1 if (not above_ema and not above_vw) else 0))
+            total += score
+            tfs.append({"tf": label, "score": score, "detail": detail})
+        except Exception as e:
+            tfs.append({"tf": label, "score": 0, "detail": f"error: {str(e)[:100]}"})
+    label = ("STRONG BULLISH" if total == 3 else "BULLISH" if total > 0 else
+             "STRONG BEARISH" if total == -3 else "BEARISH" if total < 0 else "MIXED / NO CONFLUENCE")
+    return jsonify({"symbol": sym, "confluenceScore": total, "label": label, "timeframes": tfs})
+
+
+@app.get("/api/optionstats")
+def api_optionstats():
+    """PCR + Max-Pain from option chain: broker provider (Dhan/Angel free keys) or NSE public."""
+    sym = valid_symbol()
+    if not sym:
+        return jsonify({"error": "invalid symbol"}), 400
+    rows, provider = None, None
+    try:
+        rows, provider = oi_providers.option_snapshot(sym)
+    except Exception:
+        try:
+            rows = market_data.NSE.option_rows(sym)
+            provider = "nse-public" if rows else None
+        except Exception:
+            rows = None
+    if not rows:
+        return jsonify({"symbol": sym, "available": False,
+                        "reason": "Option chain nahi mila — free Dhan/Angel keys Settings me dalo (reliable), "
+                                  "ya NSE public endpoint is IP se bot-blocked hai."})
+    stats = indicators.pcr_maxpain(rows)
+    spot = None
+    try:
+        _, cs = yahoo_chart(f"{sym}.NS", "1d", "5m")
+        spot = cs[-1]["c"] if cs else None
+    except Exception:
+        pass
+    atm = rows
+    if spot:
+        atm = sorted(rows, key=lambda r: abs(r["strike"] - spot))[:11]
+        atm = sorted(atm, key=lambda r: r["strike"])
+    return jsonify({"symbol": sym, "available": True, "provider": provider, "spot": spot,
+                    "pcr": stats["pcr"] if stats else None, "maxPain": stats["maxPain"] if stats else None,
+                    "totalCeOI": stats["totalCeOI"] if stats else None, "totalPeOI": stats["totalPeOI"] if stats else None,
+                    "atmStrikes": atm})
+
+
+def _vapid_keys():
+    """(public_b64url, private_der_b64url, subject) — auto-generated once and persisted."""
+    import base64 as _b64
+    cfg = config_store.get_config()
+    if cfg.get("VAPID_PUBLIC_KEY") and cfg.get("VAPID_PRIVATE_KEY"):
+        return cfg["VAPID_PUBLIC_KEY"], cfg["VAPID_PRIVATE_KEY"], cfg.get("VAPID_SUBJECT") or "mailto:flowboard@localhost"
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        key = ec.generate_private_key(ec.SECP256R1())
+        priv_der = key.private_bytes(serialization.Encoding.DER,
+                                     serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        pub_bytes = key.public_key().public_bytes(serialization.Encoding.X962,
+                                                  serialization.PublicFormat.UncompressedPoint)
+        enc = lambda b: _b64.urlsafe_b64encode(b).decode().rstrip("=")
+        pub, priv = enc(pub_bytes), enc(priv_der)
+        subject = cfg.get("VAPID_SUBJECT") or "mailto:flowboard@localhost"
+        config_store.save_settings({"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": subject})
+        return pub, priv, subject
+    except Exception:
+        return None
+
+
+def send_push_all(text):
+    subs = state_store.get_json("push_subs", []) or []
+    if not subs:
+        return 0
+    keys = _vapid_keys()
+    if not keys:
+        return 0
+    _pub, priv_b64, subject = keys
+    try:
+        import base64 as _b64
+        from cryptography.hazmat.primitives import serialization
+        from pywebpush import webpush
+        der = _b64.urlsafe_b64decode(priv_b64 + "=" * (-len(priv_b64) % 4))
+        priv_obj = serialization.load_der_private_key(der, password=None)
+    except Exception:
+        return 0
+    payload = json.dumps({"title": "FlowBoard Free alert", "body": str(text)[:300]})
+    sent, kept = 0, []
+    for sub in subs:
+        try:
+            webpush(subscription_info=sub, data=payload, vapid_private_key=priv_obj,
+                    vapid_claims={"sub": subject}, timeout=10)
+            sent += 1
+            kept.append(sub)
+        except Exception as e:
+            if "410" not in str(e):
+                kept.append(sub)
+    if len(kept) != len(subs):
+        state_store.set_json("push_subs", kept)
+    return sent
+
+
+@app.get("/api/push/key")
+def api_push_key():
+    keys = _vapid_keys()
+    if not keys:
+        return jsonify({"configured": False, "publicKey": None,
+                        "reason": "VAPID keys generate nahi ho payin (cryptography chahiye)."})
+    return jsonify({"configured": True, "publicKey": keys[0]})
+
+
+@app.post("/api/push/subscribe")
+def api_push_subscribe():
+    body = request.get_json(silent=True) or {}
+    sub = body.get("subscription") or body
+    if not isinstance(sub, dict) or not sub.get("endpoint"):
+        return jsonify({"error": "invalid subscription"}), 400
+    subs = state_store.get_json("push_subs", []) or []
+    subs = [s for s in subs if s.get("endpoint") != sub["endpoint"]]
+    subs.append(sub)
+    state_store.set_json("push_subs", subs[-20:])
+    return jsonify({"ok": True, "subscriptions": min(len(subs), 20)})
+
+
+@app.post("/api/push/test")
+def api_push_test():
+    sent = send_push_all("FlowBoard push test — notifications sahi kaam kar rahi hain ✅")
+    return jsonify({"ok": sent > 0, "sent": sent,
+                    "detail": "koi subscription nahi mili — pehle UI se Enable push dabao" if sent == 0 else "sent"})
+
+
+@app.get("/landing")
+def landing():
+    return send_from_directory(STATIC, "landing.html")
 
 
 @app.get("/api/options")

@@ -61,14 +61,10 @@ def oi_score_component(price_oi_signed_pct):
 
 
 # ---- snapshot diff -------------------------------------------------------
-def _snap_path():
-    return os.path.join(BUILD, "oi_snapshots.json")
-
-
 def _load_snaps():
     try:
-        with open(_snap_path(), encoding="utf-8") as f:
-            return json.load(f)
+        import state_store
+        return state_store.get_json("oi_snapshots", {}) or {}
     except Exception:
         return {}
 
@@ -97,9 +93,8 @@ def record_oi(symbol, total_oi):
             cur = {**cur, "date": today, "current": float(total_oi)}
         snaps[symbol] = cur
         try:
-            os.makedirs(BUILD, exist_ok=True)
-            with open(_snap_path(), "w", encoding="utf-8") as f:
-                json.dump(snaps, f)
+            import state_store
+            state_store.set_json("oi_snapshots", snaps)
         except Exception:
             pass
         return round(pct, 2) if pct is not None else None
@@ -163,7 +158,7 @@ def _dhan_scrip_map():
     return mapping
 
 
-def dhan_total_oi(symbol):
+def _dhan_oc(symbol):
     cfg = get_config()
     cid, tok = cfg.get("DHAN_CLIENT_ID"), cfg.get("DHAN_ACCESS_TOKEN")
     if not cid or not tok:
@@ -176,13 +171,44 @@ def dhan_total_oi(symbol):
         "https://api.dhan.co/v2/optionchain",
         {"UnderlyingScrip": int(sid), "UnderlyingSegm": "NSE_EQ"},
         {"access-token": tok, "client-id": cid, "Accept": "application/json"})
-    oc = ((d.get("data") or {}).get("oc")) or {}
-    total = 0.0
-    for strike in oc.values():
-        for side in ("ce", "pe", "CE", "PE"):
-            node = strike.get(side) if isinstance(strike, dict) else None
-            if isinstance(node, dict):
-                total += float(node.get("oi") or node.get("openInterest") or 0)
+    return ((d.get("data") or {}).get("oc")) or {}
+
+
+def rows_from_dhan_oc(oc):
+    """Pure: Dhan oc dict -> [{strike, ce_oi, pe_oi, ce_chg_oi, pe_chg_oi}]."""
+    rows = []
+    for k, node in (oc or {}).items():
+        if not isinstance(node, dict):
+            continue
+        try:
+            strike = float(k)
+        except Exception:
+            continue
+        def side(name):
+            for key in (name.lower(), name.upper()):
+                v = node.get(key)
+                if isinstance(v, dict):
+                    return v
+            return {}
+        ce, pe = side("ce"), side("pe")
+        rows.append({"strike": strike,
+                     "ce_oi": float(ce.get("oi") or ce.get("openInterest") or 0),
+                     "pe_oi": float(pe.get("oi") or pe.get("openInterest") or 0),
+                     "ce_chg_oi": float(ce.get("oiChange") or ce.get("changeinOpenInterest") or 0),
+                     "pe_chg_oi": float(pe.get("oiChange") or pe.get("changeinOpenInterest") or 0)})
+    return rows
+
+
+def dhan_option_snapshot(symbol):
+    rows = rows_from_dhan_oc(_dhan_oc(symbol))
+    if not rows:
+        raise ProviderError("Dhan option chain returned no strikes")
+    return rows
+
+
+def dhan_total_oi(symbol):
+    rows = dhan_option_snapshot(symbol)
+    total = sum(r["ce_oi"] + r["pe_oi"] for r in rows)
     if total <= 0:
         raise ProviderError("Dhan option chain returned no OI (market closed ya symbol F&O nahi?)")
     return total
@@ -245,7 +271,7 @@ def _next_expiry():
     return exp.strftime("%d%b%Y").upper()
 
 
-def angel_total_oi(symbol):
+def _angel_greeks(symbol):
     cfg = get_config()
     if not (cfg.get("ANGEL_API_KEY") and cfg.get("ANGEL_CLIENT_CODE")
             and cfg.get("ANGEL_PIN") and cfg.get("ANGEL_TOTP_SECRET")):
@@ -256,11 +282,50 @@ def angel_total_oi(symbol):
         {"name": symbol.upper(), "expirydate": _next_expiry()},
         {"Authorization": f"Bearer {jwt}", "X-UserType": "USER", "X-SourceID": "web",
          "X-PrivateKey": cfg["ANGEL_API_KEY"]})
-    rows = d.get("data") or []
-    total = sum(float(r.get("openInterest") or 0) for r in rows if isinstance(r, dict))
+    return [r for r in (d.get("data") or []) if isinstance(r, dict)]
+
+
+def rows_from_angel_greeks(rows):
+    """Pure: Angel option_greeks rows -> [{strike, ce_oi, pe_oi, ...}]."""
+    by_strike = {}
+    for r in rows or []:
+        try:
+            k = float(r.get("strikePrice"))
+        except Exception:
+            continue
+        cur = by_strike.setdefault(k, {"strike": k, "ce_oi": 0.0, "pe_oi": 0.0,
+                                       "ce_chg_oi": 0.0, "pe_chg_oi": 0.0})
+        oi = float(r.get("openInterest") or 0)
+        if str(r.get("strikeType") or "").upper() == "CE":
+            cur["ce_oi"] += oi
+        elif str(r.get("strikeType") or "").upper() == "PE":
+            cur["pe_oi"] += oi
+    return [by_strike[k] for k in sorted(by_strike)]
+
+
+def angel_option_snapshot(symbol):
+    rows = rows_from_angel_greeks(_angel_greeks(symbol))
+    if not rows:
+        raise ProviderError("Angel option greeks returned no strikes")
+    return rows
+
+
+def angel_total_oi(symbol):
+    rows = angel_option_snapshot(symbol)
+    total = sum(r["ce_oi"] + r["pe_oi"] for r in rows)
     if total <= 0:
         raise ProviderError("Angel option greeks returned no OI")
     return total
+
+
+def option_snapshot(symbol):
+    """Normalized option-chain rows from the chosen broker provider (Dhan/Angel only)."""
+    p = chosen_provider()
+    if p == "dhan":
+        return dhan_option_snapshot(symbol), "dhan"
+    if p == "angel":
+        return angel_option_snapshot(symbol), "angel"
+    raise ProviderError("Broker keys (Dhan/Angel free) configured nahi hain — Settings me dalo, ya NSE-public try karega endpoint.")
 
 
 def chosen_provider():

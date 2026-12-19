@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowBoard Free — Free F&O Intraday Scanner</title>
+<meta name="theme-color" content="#07090c">
+<meta name="description" content="Free alternative to paid intraday boards: 187-stock scan, bullish/bearish Top-20, VWAP gate, order-block zones, RSI/FVG, backtest with charges, position sizer, Telegram + browser alerts. No login.">
+<link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png">
+<style>
+  :root{--bg:#07090c;--panel:#0e1218;--line:#1e2735;--txt:#dbe4f0;--dim:#8fa1b7;--green:#22c55e;--red:#ef4444;--amber:#f59e0b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,Segoe UI,Roboto,sans-serif}
+  .wrap{max-width:920px;margin:0 auto;padding:24px 18px 48px}
+  .brand{font-weight:800;font-size:22px}.brand span{color:var(--green)} .brand em{color:var(--amber);font-style:normal}
+  h1{font-size:34px;line-height:1.2;margin:22px 0 8px}
+  .sub{color:var(--dim);font-size:17px;max-width:640px}
+  .cta{display:inline-block;margin-top:16px;background:#166534;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:700;border:1px solid var(--green)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:28px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h3{margin:0 0 6px;font-size:15px}
+  .card p{margin:0;color:var(--dim);font-size:13.5px}
+  table{width:100%;border-collapse:collapse;margin-top:28px;font-size:14px}
+  td,th{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left}
+  .up{color:var(--green)} .dn{color:var(--red)}
+  footer{color:var(--dim);font-size:12.5px;margin-top:34px;border-top:1px solid var(--line);padding-top:14px}
+  code{background:#0a0e14;padding:1px 6px;border-radius:5px;border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">FLOW<span>BOARD</span> <em>FREE</span></div>
+  <h1>9:20 AM pe kaunsa stock trade karun?<br>Ek screen, saare jawab — bina ₹7,999/year diye.</h1>
+  <p class="sub">187 F&amp;O stocks ka live scan, bullish/bearish Top-20 boards, VWAP gate, order-block zones,
+  RSI/FVG analysis, charges ke saath backtest, position sizer, aur Telegram + browser alerts.
+  No login. No paywall. Open-source code.</p>
+  <a class="cta" href="/">Open the live board →</a>
+
+  <div class="grid">
+    <div class="card"><h3>▲ Bullish / ▼ Bearish Top 20</h3><p>Transparent score (momentum + VWAP + range + sector + optional OI) — formula screen pe dikhta hai, breakdown har stock ka.</p></div>
+    <div class="card"><h3>Order Block + FVG Zones</h3><p>Documented rule-based zones chart pe, liquidity-sweep markers, RSI/MACD/ATR — TradingView Lightweight Charts engine.</p></div>
+    <div class="card"><h3>Backtest with charges</h3><p>SL/Target simulation, brokerage/slippage costs ke saath, profit factor + drawdown. Past sample ≠ future promise.</p></div>
+    <div class="card"><h3>Position sizer + trade plan</h3><p>Capital aur risk% daalo — quantity, ATR stoploss, T1/T2 targets auto-calculate.</p></div>
+    <div class="card"><h3>Alerts har jagah</h3><p>VWAP cross, price, Top-3 entry — browser push, web-push aur Telegram (free bot) teeno pe.</p></div>
+    <div class="card"><h3>Free data, honest labelling</h3><p>NSE official indices + Yahoo/yfinance candles (rate-limit/cache ke saath). Live OI ke liye apni free Dhan/Angel key — kabhi jhootha data nahi.</p></div>
+  </div>
+
+  <table>
+    <tr><th></th><th>Paid boards</th><th>FlowBoard Free</th></tr>
+    <tr><td>Price</td><td class="dn">₹7,999/year</td><td class="up">₹0 — hamesha free</td></tr>
+    <tr><td>Score formula</td><td>Opaque</td><td class="up">Open, code me visible</td></tr>
+    <tr><td>Backtest</td><td>Manual journal</td><td class="up">Auto SL/Target sim with charges</td></tr>
+    <tr><td>Login</td><td>Google sign-in</td><td class="up">Koi login nahi</td></tr>
+    <tr><td>Phone app</td><td>Included</td><td class="up">PWA install free</td></tr>
+  </table>
+
+  <footer>
+    Educational tool only — financial advice nahi. Trading mein risk hota hai; apni research khud karo.
+    Data unofficial free sources se hai (delayed ho sakta hai). Code: <code>github.com/psychxcode-arch/flowboard-free</code>
+  </footer>
+</div>
+</body>
+</html>

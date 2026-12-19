@@ -100,6 +100,8 @@ def _fetch_raw(symbol, rng, interval):
 
 
 def _fetch_yfinance(symbol, rng, interval):
+    import logging
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)
     import yfinance as yf  # optional dependency (pip install yfinance)
     tk = yf.Ticker(symbol)
     df = tk.history(period=rng, interval=interval, auto_adjust=False)
@@ -291,3 +293,255 @@ class NseClient:
 
 
 NSE = NseClient()
+
+
+def parse_option_chain_rows(payload):
+    """Pure parser: NSE option-chain payload -> [{strike, ce_oi, pe_oi, ce_chg_oi, pe_chg_oi}]."""
+    rows = []
+    for row in ((payload or {}).get("records") or {}).get("data") or []:
+        ce, pe = row.get("CE") or {}, row.get("PE") or {}
+        try:
+            strike = float(row.get("strikePrice"))
+        except Exception:
+            continue
+        rows.append({"strike": strike,
+                     "ce_oi": float(ce.get("openInterest") or 0), "pe_oi": float(pe.get("openInterest") or 0),
+                     "ce_chg_oi": float(ce.get("changeinOpenInterest") or 0),
+                     "pe_chg_oi": float(pe.get("changeinOpenInterest") or 0)})
+    return rows
+
+
+def NseClient_option_rows(self, symbol):
+    try:
+        self._prime()
+        raw = self._get(
+            f"https://www.nseindia.in/api/option-chain-equities?symbol={urllib.request.quote(symbol)}",
+            referer=f"https://www.nseindia.in/get-quotes/derivatives?symbol={symbol}", timeout=8)
+        rows = parse_option_chain_rows(json.loads(raw.decode("utf-8", "ignore")))
+        return rows or None
+    except Exception:
+        return None
+
+
+NseClient.option_rows = NseClient_option_rows
+
+
+# ---- Official EOD bhavcopy (NSE archives / BSE) — delivery% + futures OI -----
+# Best-effort by design: in some networks these archives are bot-walled (404/HTML
+# SPA shell — live-tested 2026-12-19 from the dev machine). Parsers are pure and
+# unit-tested; when the archives are reachable (e.g. other IPs) data flows.
+def _bhavcopy_urls(kind, day):
+    """kind: 'eq' | 'fo'; day: datetime.date. Returns candidate URLs in try-order."""
+    mon = day.strftime("%b").upper()
+    mon_file = day.strftime("%d%b%Y").upper()
+    ddmmyyyy = day.strftime("%d%m%Y")
+    ddmmmyy = day.strftime("%d%m%y")
+    if kind == "eq":
+        return [
+            f"https://archives.nseindia.com/content/historical/EQUITIES/{day.year}/{mon}/cm{mon_file}bhav.csv.zip",
+            f"https://archives.nseindia.com/products/content/sec_bhavcopy_BHAVCOPY_{ddmmyyyy}.csv",
+            f"https://www.bseindia.com/download/BhavCopy/Equity/EQ{ddmmmyy}_CSV.ZIP",
+        ]
+    return [
+        f"https://archives.nseindia.com/content/historical/DERIVATIVES/{day.year}/{mon}/fo{mon_file}bhav.csv.zip",
+    ]
+
+
+def _download_bytes(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read()
+    if data[:2] == b"PK":  # zip
+        import io as _io, zipfile as _zip
+        z = _zip.ZipFile(_io.BytesIO(data))
+        name = [n for n in z.namelist() if n.lower().endswith(".csv")][0]
+        return z.read(name).decode("utf-8", "ignore")
+    text = data.decode("utf-8", "ignore")
+    if text.lstrip().lower().startswith("<!doctype") or "<html" in text[:200].lower():
+        raise ValueError("html (bot wall / SPA shell, not data)")
+    return text
+
+
+def _norm_header(h):
+    # keep % distinct (%DELIV_QTY must not collide with DELIV_QTY)
+    return "".join(ch for ch in (h or "").upper().replace("%", "PCT") if ch.isalnum())
+
+
+def parse_delivery_row(csv_text, symbol):
+    """Pure parser: equity bhavcopy CSV text -> delivery row for symbol or None."""
+    import csv as _csv, io as _io
+    reader = _csv.DictReader(_io.StringIO(csv_text))
+    if not reader.fieldnames:
+        return None
+    fmap = {_norm_header(f): f for f in reader.fieldnames}
+    def col(*names):
+        for n in names:
+            if n in fmap:
+                return fmap[n]
+        return None
+    c_sym = col("SYMBOL", "SCNAME", "SCRIPNAME", "STOCKNAME")
+    c_code = col("SCCODE", "SCRIPCD", "ISIN")
+    c_close = col("CLOSE", "CLOSEPRICE", "LTP")
+    c_prev = col("PREVCLOSE", "PREVIOUSCLOSE")
+    c_vol = col("TOTTRDQTY", "QUANTITY", "VOLUME", "NOOFTRADES")  # last resort flavour, corrected below
+    c_vol = col("TOTTRDQTY", "TQTY", "QUANTITY", "VOLUME") or c_vol
+    c_dqty = col("DELIVQTY", "DELIVERYQUANTITY", "DELQ")
+    c_dpct = col("PCTDELIVQTY", "DELIVPERC", "DELIVERYPERCENTAGE", "PERCENTAGEDELIVERED", "DELPER", "DELIVPCT")
+    if not (c_sym or c_code):
+        return None
+    for row in reader:
+        sym = str(row.get(c_sym) or "").strip().upper() if c_sym else ""
+        code = str(row.get(c_code) or "").strip().upper() if c_code else ""
+        if sym == symbol.upper() or code == symbol.upper():
+            def f(c):
+                try:
+                    return float(str(row.get(c)).replace(",", "")) if c else None
+                except Exception:
+                    return None
+            close, prev = f(c_close), f(c_prev)
+            dqty, dpct = f(c_dqty), f(c_dpct)
+            vol = f(c_vol)
+            if dpct is None and dqty is not None and vol:
+                dpct = round(dqty / vol * 100, 2) if vol else None
+            return {"symbol": symbol.upper(), "close": close,
+                    "pctChange": round((close / prev - 1) * 100, 2) if (close and prev) else None,
+                    "volume": int(vol) if vol else None,
+                    "deliveryQty": int(dqty) if dqty else None,
+                    "deliveryPct": dpct}
+    return None
+
+
+def parse_futures_oi_row(csv_text, symbol, on_date=None):
+    """Pure parser: derivatives bhavcopy -> nearest-expiry FUTSTK OI for symbol."""
+    import csv as _csv, io as _io
+    from datetime import datetime as _dt
+    reader = _csv.DictReader(_io.StringIO(csv_text))
+    if not reader.fieldnames:
+        return None
+    fmap = {_norm_header(f): f for f in reader.fieldnames}
+    def col(*names):
+        for n in names:
+            if n in fmap:
+                return fmap[n]
+        return None
+    c_sym = col("SYMBOL")
+    c_inst = col("INSTRUMENTTYPE", "INSTRUMENT")
+    c_exp = col("EXPIRYDT", "EXPIRYDATE", "EXPDT")
+    c_oi = col("OPENINT", "OPENINTEREST", "OI")
+    c_close = col("CLOSE", "CLOSEPRICE")
+    if not (c_sym and c_oi):
+        return None
+    best = None
+    for row in reader:
+        if str(row.get(c_sym) or "").strip().upper() != symbol.upper():
+            continue
+        inst = str(row.get(c_inst) or "").upper() if c_inst else ""
+        if inst and "FUT" not in inst:
+            continue
+        exp_raw = str(row.get(c_exp) or "").strip()
+        exp_dt = None
+        for fmt in ("%d-%b-%Y", "%d%b%Y", "%Y-%m-%d", "%d-%m-%Y"):
+            try:
+                exp_dt = _dt.strptime(exp_raw, fmt).date()
+                break
+            except Exception:
+                pass
+        try:
+            oi_val = float(str(row.get(c_oi)).replace(",", ""))
+        except Exception:
+            continue
+        cand = {"symbol": symbol.upper(), "expiry": exp_raw, "expiryDate": exp_dt.isoformat() if exp_dt else None,
+                "openInterest": int(oi_val)}
+        try:
+            cand["close"] = float(str(row.get(c_close)).replace(",", "")) if c_close else None
+        except Exception:
+            cand["close"] = None
+        if exp_dt is None:
+            if best is None:
+                best = cand
+        elif on_date is None or exp_dt >= on_date:
+            if best is None or (best.get("expiryDate") and exp_dt.isoformat() < best["expiryDate"]) or not best.get("expiryDate"):
+                best = cand
+    return best
+
+
+def _bhavcopy_day(kind, day, symbol):
+    """Download+parse one day's bhavcopy (cached per date+kind), returns row or None."""
+    cache_path = os.path.join(BUILD, "bhavcopy", f"{kind}_{day.isoformat()}.json")
+    data = None
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = None
+    if data is None:
+        text, last_err = None, None
+        for url in _bhavcopy_urls(kind, day):
+            try:
+                text = _download_bytes(url)
+                break
+            except Exception as e:
+                last_err = e
+        if text is None:
+            raise RuntimeError(f"bhavcopy download failed ({last_err})")
+        # store only the extracted single-symbol-free full parse is heavy; cache raw text
+        data = {"text_head": text[:0], "_raw_len": len(text)}
+        try:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            raw_path = cache_path + ".csv"
+            with open(raw_path, "w", encoding="utf-8", errors="ignore") as f:
+                f.write(text)
+            data = {"raw": raw_path}
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        except Exception:
+            pass
+    raw_path = data.get("raw") if isinstance(data, dict) else None
+    if raw_path and os.path.exists(raw_path):
+        with open(raw_path, encoding="utf-8", errors="ignore") as f:
+            text = f.read()
+        if kind == "eq":
+            return parse_delivery_row(text, symbol)
+        return parse_futures_oi_row(text, symbol, on_date=day)
+    return None
+
+
+def fetch_official_eod(symbol, max_days_back=7):
+    """Latest available official EOD delivery% + futures OI for symbol (walk back trading days)."""
+    from datetime import datetime as _dt, timedelta as _td
+    today = _dt.now().date()
+    result = {"symbol": symbol.upper(), "delivery": None, "futuresOi": None, "triedDays": []}
+    day = today
+    checked = 0
+    while checked < max_days_back:
+        if day.weekday() >= 5:  # weekend
+            day -= _td(days=1)
+            continue
+        result["triedDays"].append(day.isoformat())
+        checked += 1
+        if result["delivery"] is None:
+            try:
+                row = _bhavcopy_day("eq", day, symbol)
+                if row:
+                    row["date"] = day.isoformat()
+                    result["delivery"] = row
+            except Exception:
+                pass
+        if result["futuresOi"] is None:
+            try:
+                row = _bhavcopy_day("fo", day, symbol)
+                if row:
+                    row["date"] = day.isoformat()
+                    result["futuresOi"] = row
+            except Exception:
+                pass
+        if result["delivery"] and result["futuresOi"]:
+            break
+        day -= _td(days=1)
+    result["available"] = bool(result["delivery"] or result["futuresOi"])
+    if not result["available"]:
+        result["reason"] = ("Official bhavcopy archives reachable nahi hue is network/IP se "
+                            "(404/HTML bot-wall — live-tested). Code patterns ready hain; "
+                            "jis network se archives khulte hain wahan automatic chalega.")
+    return result
